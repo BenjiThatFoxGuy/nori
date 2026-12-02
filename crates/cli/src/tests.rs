@@ -1717,8 +1717,8 @@ fn clock_wakes_only_where_drawn() {
     a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
     a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 200, ..Default::default() });
     // Home is still read: past the quick-load time its placeholders are drawn, and nothing more wakes for them.
-    let later = now + crate::app::QUICK_LOAD + Duration::from_millis(1);
     draw(&mut a, 60, 10);
+    let later = a.sketch_from.expect("home's placeholders are drawn") + crate::app::QUICK_LOAD + Duration::from_millis(1);
     assert_eq!(a.next_wake(now), a.sketch_from.map(|at| at + crate::app::QUICK_LOAD), "the placeholders wake once, to show");
     assert_eq!(a.next_wake(later), None, "a bar without a clock needs no tick");
     draw(&mut a, 100, 40);
