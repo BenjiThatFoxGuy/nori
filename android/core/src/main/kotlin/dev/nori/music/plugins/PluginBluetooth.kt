@@ -143,12 +143,13 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
             throw BtFailure.Refused()
         }
         links[link] = Rfcomm(socket)
+        // A failure in the core is logged here: this thread has no one else to throw to.
         Thread({
             val buf = ByteArray(4096)
             while (true) {
                 val n = try { socket.inputStream.read(buf) } catch (e: IOException) { -1 }
-                if (n < 0) { plugins().bluetoothLost(link); break }
-                plugins().bluetoothHeard(link, "", buf.copyOf(n))
+                if (n < 0) { dev.nori.music.logged("plugins: rfcomm $link lost") { plugins().bluetoothLost(link) }; break }
+                dev.nori.music.logged("plugins: rfcomm $link heard") { plugins().bluetoothHeard(link, "", buf.copyOf(n)) }
             }
         }, "nori-rfcomm-$link").start()
     }
@@ -220,7 +221,7 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
                     if (!g.discoverServices()) settle(Phase.FAILED)
                 }
                 state == BluetoothProfile.STATE_CONNECTED -> {}
-                phase == Phase.READY -> plugins().bluetoothLost(link)
+                phase == Phase.READY -> dev.nori.music.logged("plugins: gatt $link lost") { plugins().bluetoothLost(link) }
                 else -> settle(Phase.FAILED)
             }
         }
@@ -249,13 +250,16 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) { answers.offer(status to ByteArray(0)) }
 
-        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
-            plugins().bluetoothHeard(link, c.uuid.toString().lowercase(), value)
-        }
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) = heard(c, value)
 
         @Deprecated("Before Android 13")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-            @Suppress("DEPRECATION") plugins().bluetoothHeard(link, c.uuid.toString().lowercase(), c.value ?: ByteArray(0))
+            @Suppress("DEPRECATION") heard(c, c.value ?: ByteArray(0))
+        }
+
+        /** On the binder's thread, which has no one else to throw to: a failure in the core is logged. */
+        private fun heard(c: BluetoothGattCharacteristic, value: ByteArray) {
+            dev.nori.music.logged("plugins: gatt $link heard") { plugins().bluetoothHeard(link, c.uuid.toString().lowercase(), value) }
         }
 
         private fun characteristic(service: String, characteristic: String): BluetoothGattCharacteristic =
