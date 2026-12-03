@@ -974,6 +974,8 @@ pub struct Login {
     pub choice: Sel,
     /// When set, signing in adds the new profile as a source of this profile id.
     pub member_of: Option<String>,
+    /// The saved profile the form changes, opened from a group's members; None for a new one.
+    pub editing: Option<String>,
 }
 
 /// The first run's questions (the core's `setup_steps`), over the app once the install's first profile
@@ -3332,6 +3334,20 @@ impl App {
         self.provider_opened(&info);
     }
 
+    /// Saved profile `id`'s form, as Android's Edit opens it: the fields its provider asks, saved over it
+    /// without changing which profile is in use.
+    pub(crate) fn edit_profile(&mut self, id: &str) {
+        let Some(saved) = self.prefs.servers.iter().find(|s| s.id == id).cloned() else { return };
+        self.login.flow.on(AddEvent::Edit { kind: saved.kind.clone() });
+        self.login.headers = nori_core::settings::server_headers_text(saved.headers.clone());
+        self.login.typed = saved;
+        self.login.editing = Some(id.to_string());
+        self.login.member_of = None;
+        self.login.on_list = false;
+        self.login.focus = self.login_lines().first().copied().unwrap_or_default();
+        self.view = View::Login;
+    }
+
     /// See [`App::provider_chosen`].
     pub(crate) fn provider_opened(&mut self, info: &nori_core::providers::ProviderInfo) {
         let then = self.login.flow.on(AddEvent::Chose { info: info.clone() });
@@ -3555,6 +3571,11 @@ impl App {
             KeyCode::Char(' ') if typing.is_none() && at.is_some() => {
                 let line = self.login.focus;
                 self.login_line_pressed(line);
+            }
+            // A saved profile's form goes back to the page it was opened from.
+            KeyCode::Esc if self.login.editing.take().is_some() => {
+                self.login.flow = AddFlow::default();
+                self.view = View::Settings;
             }
             KeyCode::Esc => {
                 self.login.flow.on(AddEvent::Back);
@@ -3785,6 +3806,10 @@ impl App {
                                     None
                                 }
                                 Target::Scrobbling(profile) if value == "add" => Some(crate::text::scrobbler_kinds(profile)),
+                                Target::Members(_) if value.starts_with("edit:") => {
+                                    self.edit_profile(&value["edit:".len()..]);
+                                    None
+                                }
                                 Target::Members(profile) if value == "new" => {
                                     self.login.member_of = Some(profile);
                                     self.login.flow.on(AddEvent::Start);
