@@ -188,7 +188,7 @@ fn two_versions_installed_at_once_list_the_one_installed() {
 }
 
 /// A provider that couldn't start (its store unwritable for a moment) is asked its info again: its add
-/// form isn't left empty for the instance's life.
+/// form isn't left empty for the instance's life, nor kept waiting behind the plugin's other calls.
 #[test]
 fn a_provider_that_could_not_start_is_asked_its_info_again() {
     let dir = nori_testdir::TempDir::new("plugins-info-again");
@@ -196,15 +196,32 @@ fn a_provider_that_could_not_start_is_asked_its_info_again() {
     let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
     plugins.set_transport(Some(session.web.clone()));
     plugins.install(&fixture("")).unwrap();
+    // Started, so its thread writes nothing more as it ends.
+    assert_eq!(nori_tasks::block_on(plugins.worker(ID).unwrap().call(|_, _| Ok(1))), Some(1));
     plugins.turn(ID.into(), false);
     let store = dir.path().join(ID).join("store");
-    let _ = std::fs::remove_dir_all(&store);
+    std::fs::remove_dir_all(&store).unwrap();
     std::fs::write(&store, b"").unwrap();
     plugins.turn(ID.into(), true);
     let worker = plugins.worker(ID).unwrap();
     assert!(worker.provider_info().is_none(), "its start fails writing its store");
     std::fs::remove_file(&store).unwrap();
-    assert!(worker.provider_info().is_some_and(|said| said.is_some()), "asked again, it answers");
+    assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(1))), Some(1), "it starts now");
+
+    // A call holds its thread in a request.
+    let held = Arc::new(Held::default());
+    plugins.set_transport(Some(held.clone()));
+    let mut busy = Box::pin(worker.call(|s, p| p.nori_plugin_lifecycle().call_action(s, "put")));
+    assert!(std::future::Future::poll(busy.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop())).is_pending());
+    assert_eq!(held.until(|w| w.asked == 1).asked, 1);
+    let (reply, answer) = std::sync::mpsc::channel();
+    let reading = worker.clone();
+    std::thread::spawn(move || reply.send(reading.provider_info().is_none()));
+    assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(true), "the empty form while it is busy");
+
+    drop(busy);
+    assert_eq!(nori_tasks::block_on(worker.call(|_, _| Ok(2))), Some(2));
+    assert!(worker.provider_info().is_some_and(|said| said.is_some()), "asked again, it answered");
 }
 
 #[test]

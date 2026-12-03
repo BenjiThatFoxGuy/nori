@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 
 use wasmtime::component::{Component, Linker};
 use wasmtime::Store;
@@ -31,21 +31,48 @@ type Opening = Arc<dyn Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + S
 
 type ProviderAnswer = Option<Option<ProviderInfo>>;
 
-/// A provider's info asked of its instance, set once it answers.
-type InfoAsked = Arc<OnceLock<ProviderAnswer>>;
+/// How long a provider's info asked again waits behind the calls before it: a form being opened waits
+/// no longer, and shows the answer at its next look.
+const INFO_AGAIN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Completes the first info request when its job runs or is dropped.
-struct InfoReply(Arc<OnceLock<ProviderAnswer>>);
+/// A provider's info asked of its instance: its answer once it comes.
+#[derive(Default)]
+struct InfoAsked {
+    answer: Mutex<Option<ProviderAnswer>>,
+    came: Condvar,
+    /// Asked after the first ask had no answer, behind whatever calls were queued then.
+    again: bool,
+}
+
+impl InfoAsked {
+    fn set(&self, answer: ProviderAnswer) {
+        self.answer.lock().expect("not poisoned").get_or_insert(answer);
+        self.came.notify_all();
+    }
+
+    /// Its answer; None while an ask again is still on its way after [`INFO_AGAIN_WAIT`].
+    fn wait(&self) -> Option<ProviderAnswer> {
+        let answer = self.answer.lock().expect("not poisoned");
+        let answer = match self.again {
+            false => self.came.wait_while(answer, |a| a.is_none()).expect("not poisoned"),
+            true => self.came.wait_timeout_while(answer, INFO_AGAIN_WAIT, |a| a.is_none()).expect("not poisoned").0,
+        };
+        answer.clone()
+    }
+}
+
+/// Completes an info request when its job runs or is dropped.
+struct InfoReply(Arc<InfoAsked>);
 
 impl InfoReply {
     fn send(self, answer: ProviderAnswer) {
-        let _ = self.0.set(answer);
+        self.0.set(answer);
     }
 }
 
 impl Drop for InfoReply {
     fn drop(&mut self) {
-        let _ = self.0.get_or_init(|| None);
+        self.0.set(None);
     }
 }
 
@@ -56,7 +83,7 @@ pub struct Worker {
     opening: Arc<Mutex<Option<Opening>>>,
     /// A provider's info, asked as its first call and again after it didn't answer; None for a plugin
     /// that is no provider.
-    info: Arc<Mutex<Option<InfoAsked>>>,
+    info: Arc<Mutex<Option<Arc<InfoAsked>>>>,
 }
 
 impl Worker {
@@ -107,13 +134,13 @@ impl Worker {
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
         let worker = Worker { jobs, opening, info: Arc::default() };
         if provider {
-            *worker.info.lock().expect("not poisoned") = Some(worker.ask_info());
+            *worker.info.lock().expect("not poisoned") = Some(worker.ask_info(false));
         }
         Ok(worker)
     }
 
-    fn ask_info(&self) -> InfoAsked {
-        let asked = InfoAsked::default();
+    fn ask_info(&self, again: bool) -> Arc<InfoAsked> {
+        let asked = Arc::new(InfoAsked { again, ..InfoAsked::default() });
         let reply = InfoReply(asked.clone());
         let _ = self.jobs.send(Box::new(move |running| {
             reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
@@ -124,20 +151,23 @@ impl Worker {
     /// The provider's info as it said it (what its add form asks, how its account signs in); None
     /// when it didn't answer (it can't start, or trapped), and asked again on the next look, as a fresh
     /// instance may answer. It never changes while the plugin runs, so it is asked as its first call,
-    /// and asking here never waits behind the plugin's other calls (a read on its way over the network).
+    /// and the first ask never waits behind the plugin's other calls (a read on its way over the
+    /// network); an ask again waits for them at most [`INFO_AGAIN_WAIT`], then answers None until it comes.
     pub fn provider_info(&self) -> Option<Option<ProviderInfo>> {
         let asked = self.info.lock().expect("not poisoned").clone()?;
-        if let Some(said) = asked.wait().clone() {
-            return Some(said);
+        match asked.wait() {
+            Some(Some(said)) => return Some(said),
+            None => return None,
+            Some(None) => {}
         }
         let again = {
             let mut info = self.info.lock().expect("not poisoned");
             if info.as_ref().is_some_and(|i| Arc::ptr_eq(i, &asked)) {
-                *info = Some(self.ask_info());
+                *info = Some(self.ask_info(true));
             }
             info.clone()?
         };
-        again.wait().clone()
+        again.wait().flatten()
     }
 
     /// Tells the instance `f` now, and each fresh one (started after a failed call) before its calls:
