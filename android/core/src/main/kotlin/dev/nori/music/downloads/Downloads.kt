@@ -190,12 +190,15 @@ class Downloads(
     /** Whether [network] follows the network now; null until the manager first says what it holds. Main thread. */
     private var following: Boolean? = null
 
+    /** The downloads that need the network, from the moment each is added. Main thread. */
+    private val needs = NetworkNeed()
+
     /**
-     * The network is followed only while a download waits or runs. Otherwise nothing waits for it, and the
-     * requirement is left off, so media3 holds no watch of its own either. Main thread.
+     * The network is followed only while a download waits or runs, or was just added. Otherwise nothing
+     * waits for it, and the requirement is left off, so media3 holds no watch of its own either. Main thread.
      */
     private fun followWhileBusy(m: DownloadManager) {
-        val busy = m.currentDownloads.any { it.state == Download.STATE_QUEUED || it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_RESTARTING }
+        val busy = needs.busy(m.currentDownloads.map { it.state })
         if (busy == following) return
         following = busy
         if (busy) {
@@ -205,6 +208,18 @@ class Downloads(
             watch().leave(network)
             network.current = null
             m.requirements = Requirements(0)
+        }
+    }
+
+    /** Adds [request] to media3's queue, the network required before it can start. Main thread. */
+    private fun add(request: DownloadRequest) {
+        needs.added(request.id)
+        try {
+            followWhileBusy(manager)
+            manager.addDownload(request)
+        } catch (e: Exception) {
+            needs.said(request.id)
+            throw e
         }
     }
 
@@ -246,6 +261,7 @@ class Downloads(
                 }
 
                 override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
+                    needs.said(d.request.id)
                     followWhileBusy(m)
                     val h = DownloadsJni.h
                     val id = d.request.keyIn(h) ?: return
@@ -254,6 +270,7 @@ class Downloads(
                 }
 
                 override fun onDownloadRemoved(m: DownloadManager, d: Download) {
+                    needs.said(d.request.id)
                     followWhileBusy(m)
                     val h = DownloadsJni.h
                     val id = d.request.keyIn(h) ?: return
@@ -560,7 +577,7 @@ class Downloads(
             resumed = runCatching {
                 // Starting the service brings the manager and its restored queue up; the lost go straight to it.
                 DownloadService.start(context, DownloadWorker::class.java)
-                for ((_, request) in lost.getOrThrow()) manager.addDownload(request)
+                for ((_, request) in lost.getOrThrow()) add(request)
             }.onFailure { Log.w(TAG, "could not start the download service yet", it) }.isSuccess
         }
     }
@@ -691,7 +708,7 @@ class Downloads(
                     val service = Intent(context, DownloadWorker::class.java)
                     checkNotNull(context.startService(service)) { "download service not found" }
                     for ((id, request) in submissions) {
-                        manager.addDownload(request)
+                        add(request)
                         accepted++
                         unmark(listOf(id))
                     }

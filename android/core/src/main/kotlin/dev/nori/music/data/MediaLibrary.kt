@@ -41,16 +41,17 @@ class MediaLibrary(context: Context) : DeviceMusic {
     /**
      * MediaStore's picture of the album of the file at [path] (its own, else its folder's), saved under the
      * app's files by album. Its thumbnails came in with Android 10: before, there is none. A picture that
-     * can't be saved (a full disk) throws, and the album's file kept before stays whole.
+     * can't be read or saved (a busy MediaStore, a full disk) throws, so the core asks again next time, and
+     * the album's file kept before stays whole.
      */
     override fun albumArt(path: String): String? {
         if (Build.VERSION.SDK_INT < 29 || !granted(context)) return null
         val columns = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.ALBUM_ID)
         val (id, album) = context.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, columns, "${MediaStore.Audio.Media.DATA} = ?", arrayOf(path), null)
             ?.use { c -> if (c.moveToFirst()) c.getLong(0) to c.getLong(1) else null } ?: return null
-        val picture = runCatching {
+        val picture = pictureOrNone {
             context.contentResolver.loadThumbnail(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id), Size(ART_PX, ART_PX), null)
-        }.getOrNull() ?: return null
+        } ?: return null
         val out = File(context.filesDir, "local-covers/$album.jpg")
         out.writeWhole { if (!picture.compress(Bitmap.CompressFormat.JPEG, 90, it)) throw IOException("the picture was not written") }
         return out.path
@@ -81,5 +82,12 @@ class MediaLibrary(context: Context) : DeviceMusic {
         private const val ART_PX = 1024
 
         fun granted(context: Context): Boolean = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+        /**
+         * What [load] gives, or null where MediaStore says the album has no picture: it says so as a file not
+         * found. Anything else it throws is a failure, not an answer.
+         */
+        internal fun <T> pictureOrNone(load: () -> T): T? =
+            try { load() } catch (_: java.io.FileNotFoundException) { null }
     }
 }
