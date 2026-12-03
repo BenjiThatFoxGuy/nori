@@ -32,7 +32,7 @@ pub use nori_core::transport::block_on;
 /// Everything that wakes the event loop.
 pub enum Msg {
     Key(KeyEvent),
-    /// A mouse event and when the terminal reported it.
+    /// A mouse event and when the input thread read it: when the user clicked, as near as it can tell.
     Mouse(MouseEvent, Instant),
     Paste(String),
     Resize,

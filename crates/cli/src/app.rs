@@ -4260,7 +4260,8 @@ impl App {
         self.sought(to, now);
     }
 
-    /// Seeks to `to`, shown at once from `at` (the engine's status says it from the seek on).
+    /// Seeks to `to`, shown at once from `at`, when the seek is sent (the engine's status says it from the
+    /// seek on).
     fn sought(&mut self, to: i64, at: Instant) {
         self.now.position_ms = to;
         self.now.at = at;
@@ -5607,6 +5608,7 @@ impl App {
         self.hits.iter().rev().find(|(r, _)| r.contains(Position { x: col, y: row })).map(|(_, h)| *h)
     }
 
+    /// Takes mouse event `m`, read at `at`.
     fn mouse_event(&mut self, m: MouseEvent, at: Instant) {
         if !self.mouse {
             self.dirty = false;
@@ -5618,6 +5620,7 @@ impl App {
                     self.dirty = false;
                     return;
                 };
+                // Timed by when the clicks were read, however long they waited for the screen.
                 let again = self.last_click.is_some_and(|(last, t)| last == h && at.saturating_duration_since(t) < Duration::from_millis(500));
                 self.last_click = Some((h, at));
                 self.click(h, m.column, m.row, again);
@@ -5629,7 +5632,7 @@ impl App {
                 None => self.dirty = false,
             },
             MouseEventKind::Up(MouseButton::Left) => match self.drag.take() {
-                Some(Drag::Seek(s)) => self.seek_share(s, at),
+                Some(Drag::Seek(s)) => self.seek_share(s),
                 Some(Drag::Volume | Drag::Band(_)) => {}
                 None => self.dirty = false,
             },
@@ -5651,10 +5654,10 @@ impl App {
         }
     }
 
-    fn seek_share(&mut self, share: f32, at: Instant) {
+    fn seek_share(&mut self, share: f32) {
         let Some(song) = &self.song else { return };
         let to = (song.duration as f32 * 1000.0 * share) as i64;
-        self.sought(to, at);
+        self.sought(to, Instant::now());
     }
 
     fn scroll(&mut self, l: ListRef, d: isize) {

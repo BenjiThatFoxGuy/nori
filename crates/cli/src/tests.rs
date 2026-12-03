@@ -1205,10 +1205,16 @@ fn seeking() {
     // A click in the middle of the seek bar.
     draw(&mut a, 160, 30);
     let bar = hit_rect(&a, Hit::Seek);
-    click(&mut a, bar.x + bar.width / 2, bar.y);
+    // Read 3 s before the screen took it: shown from when the seek is sent, not from when it was read.
+    let read = moment() - Duration::from_secs(3);
+    let press = |kind| Msg::Mouse(MouseEvent { kind, column: bar.x + bar.width / 2, row: bar.y, modifiers: KeyModifiers::NONE }, read);
+    a.handle(press(MouseEventKind::Down(MouseButton::Left)));
+    let sent = Instant::now();
+    a.handle(press(MouseEventKind::Up(MouseButton::Left)));
     let Some(&Cmd::Seek(ms)) = a.cmds.last() else { panic!("{:?}", a.cmds) };
     assert!((ms - 100_000).abs() < 3_000, "the middle of the bar: {ms}");
-    assert_eq!((a.now.position_ms, a.now.at), (ms, moment()), "shown at once, from the click");
+    assert_eq!(a.now.position_ms, ms, "shown at once");
+    assert!((sent..=Instant::now()).contains(&a.now.at), "from when the seek was sent, not {:?} before", sent - a.now.at);
     let later = moment() + Duration::from_secs(1);
     a.follow_now(crate::app::Now { state: State::Playing, position_ms: 120_000, at: later, ..Default::default() });
     assert_eq!(a.now.position(later), 120_000);
@@ -4877,4 +4883,23 @@ fn filter_value_picker_filters_long_lists_with_slash() {
     key(&mut a, KeyCode::Enter);
     assert!(a.overlay.is_none());
     assert_eq!(a.library.albums_filter.genre.as_deref(), Some("Post-Punk"));
+}
+
+/// Two clicks are a double click by when the terminal read them, not by when the screen took them: one
+/// read 400 ms after the first is, even if both are taken at once, and one read 600 ms after is not.
+#[test]
+fn a_double_click_is_timed_by_the_clicks() {
+    for (apart, plays) in [(400, true), (600, false)] {
+        let mut a = app();
+        a.go(View::Songs);
+        a.handle(Msg::Data(songs_req(), Ok(Data::Songs((0..30).map(|i| song(&format!("s{i}"), &format!("Song {i}"), 200)).collect(), true))));
+        draw(&mut a, 160, 40);
+        // Under the four places and their gap.
+        let r = hit_rect(&a, Hit::Row(ListRef::Songs, 4 + 5));
+        let down = |at| Msg::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: r.x + 5, row: r.y, modifiers: KeyModifiers::NONE }, at);
+        a.cmds.clear();
+        a.handle(down(moment()));
+        a.handle(down(moment() + Duration::from_millis(apart)));
+        assert_eq!(a.cmds.iter().any(|c| matches!(c, Cmd::Play { .. })), plays, "clicks read {apart} ms apart: {:?}", a.cmds);
+    }
 }
