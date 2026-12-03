@@ -1931,6 +1931,8 @@ pub struct App {
     pub offline: bool,
     pub unreachable: Option<String>,
     pub note: Option<(String, bool, Instant)>,
+    /// `c` was pressed once on History: the next key clears it if it is `c` again.
+    history_clear_asked: bool,
     /// What repairing the app's damaged data did: over every screen until the user closes it.
     pub repair: Option<nori_core::db::repair::Repair>,
     pub hits: Vec<(Rect, Hit)>,
@@ -3022,10 +3024,19 @@ impl App {
             self.filter_key(k);
             return;
         }
-        if let Some(a) = action(&k, self.scopes()) {
-            self.do_action(a);
-        } else {
-            self.dirty = false;
+        let clear_asked = std::mem::take(&mut self.history_clear_asked);
+        if clear_asked && self.note.as_ref().is_some_and(|n| n.0 == crate::text::history_clear_again()) {
+            self.note = None;
+        }
+        match action(&k, self.scopes()) {
+            // `c` also clears the queue: on History a single press only asks.
+            Some(Action::ClearHistory) if !clear_asked && self.view == View::History && self.pages.is_empty() => {
+                self.history_clear_asked = true;
+                self.say(crate::text::history_clear_again(), false);
+            }
+            Some(a) => self.do_action(a),
+            // A dropped ask takes its line down.
+            None => self.dirty = clear_asked,
         }
     }
 

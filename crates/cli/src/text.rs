@@ -1993,6 +1993,11 @@ pub fn pair_failed(e: nori_core::remote::PairError, name: Option<&str>) -> Strin
     }
 }
 
+/// The first `c` on History: a second clears it.
+pub fn history_clear_again() -> &'static str {
+    tr("Press c again to clear the history")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

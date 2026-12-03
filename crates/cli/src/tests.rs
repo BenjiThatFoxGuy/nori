@@ -4769,6 +4769,30 @@ fn history_opens_the_listening_stats() {
     assert_eq!(a.view, View::History);
 }
 
+/// `c` clears the queue elsewhere: on History it clears the history only when pressed twice in a row,
+/// the first press saying so; another key in between drops it. The labelled button clears at once.
+#[test]
+fn history_clears_on_a_second_c() {
+    let mut a = app();
+    a.rules.sections.push(nori_core::browse::LibrarySection::History);
+    a.go(View::History);
+    a.handle(Msg::Data(Req::History(None), Ok(Data::History(nori_core::browse::HistoryPage { entries: Vec::new(), next: None }))));
+    let cleared = |a: &App| a.cmds.iter().filter(|c| **c == Cmd::ClearHistory).count();
+    key(&mut a, KeyCode::Char('c'));
+    let s = draw(&mut a, 120, 36);
+    dump("history-clear-asked", &s);
+    assert_eq!(cleared(&a), 0, "one press clears nothing");
+    assert!(s.contains(crate::text::history_clear_again()), "{s}");
+    key(&mut a, KeyCode::Char('j'));
+    assert!(!draw(&mut a, 120, 36).contains(crate::text::history_clear_again()), "another key drops it");
+    key(&mut a, KeyCode::Char('c'));
+    assert_eq!(cleared(&a), 0, "asked again after another key");
+    key(&mut a, KeyCode::Char('c'));
+    assert_eq!(cleared(&a), 1, "the second c in a row clears");
+    a.do_action(crate::keys::Action::ClearHistory);
+    assert_eq!(cleared(&a), 2, "the button clears at once");
+}
+
 #[test]
 fn a_failed_playlist_load_closes_its_picker() {
     let mut a = app();
