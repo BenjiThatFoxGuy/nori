@@ -1018,7 +1018,8 @@ final class LyricsCard: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard synced, let clock else { return }
         // The line lights at once; the clock stands while the engine waits for bytes.
-        nori_ios_seek(nori_ios_lyric_tap(clock, Int32(indexPath.row)))
+        let at = nori_ios_lyric_tap(clock, Int32(indexPath.row))
+        if at >= 0 { nori_ios_seek(at) }
         tick(force: true)
     }
 }

@@ -661,18 +661,17 @@ fn reopen(
 
 /// A door's answer to opening a profile with `open`: NULL once open; otherwise JSON to free, `{kind,
 /// said}`: why, as far as the core names it (`storage`, `repairing`, `noProvider`, else `other`), and what
-/// went wrong in English.
+/// went wrong in English. A panic is a failure too, never an open.
 fn open_answer(open: impl FnOnce() -> Result<(), OpenError>) -> *mut c_char {
-    nori_core::door::door(|| {
-        let Err(e) = open() else { return std::ptr::null_mut() };
-        let kind = match e.unopened() {
-            nori_core::Unopened::Storage => "storage",
-            nori_core::Unopened::Repairing => "repairing",
-            nori_core::Unopened::NoProvider => "noProvider",
-            nori_core::Unopened::Other => "other",
-        };
-        c(&serde_json::json!({ "kind": kind, "said": e.to_string() }).to_string()).into_raw()
-    })
+    let opened = nori_core::door::door_or(Err(OpenError::Other("opening stopped on a bug".into())), open);
+    let Err(e) = opened else { return std::ptr::null_mut() };
+    let kind = match e.unopened() {
+        nori_core::Unopened::Storage => "storage",
+        nori_core::Unopened::Repairing => "repairing",
+        nori_core::Unopened::NoProvider => "noProvider",
+        nori_core::Unopened::Other => "other",
+    };
+    c(&serde_json::json!({ "kind": kind, "said": e.to_string() }).to_string()).into_raw()
 }
 
 fn text(p: *const c_char) -> Option<String> {
@@ -744,10 +743,12 @@ pub unsafe extern "C" fn nori_ios_open(
     data_dir: *const c_char,
     server_id: *const c_char,
 ) -> *mut c_char {
-    open_answer(|| {
-        let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
-        let id = text(server_id).unwrap_or_default();
-        open_saved(Path::new(&dir), &id, on_device(Path::new(&dir)))
+    nori_core::door::door(|| {
+        open_answer(|| {
+            let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
+            let id = text(server_id).unwrap_or_default();
+            open_saved(Path::new(&dir), &id, on_device(Path::new(&dir)))
+        })
     })
 }
 
@@ -771,9 +772,11 @@ pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i
 /// `data_dir` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut c_char {
-    open_answer(|| {
-        let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
-        reopen(Path::new(&dir), on_device(Path::new(&dir)))
+    nori_core::door::door(|| {
+        open_answer(|| {
+            let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
+            reopen(Path::new(&dir), on_device(Path::new(&dir)))
+        })
     })
 }
 
@@ -1720,6 +1723,27 @@ mod tests {
         assert_eq!(prefs.auto_mix, AutoMixMode::Dj);
     }
 
+    /// A directory whose database holds the test profile, in use.
+    fn saved_profile(name: &str) -> nori_testdir::TempDir {
+        let dir = nori_testdir::TempDir::new(name);
+        let settings = nori_core::settings_store::Settings::new();
+        let mut prefs = settings.open(&nori_host::db_path(dir.path())).unwrap();
+        prefs.servers = vec![profile()];
+        prefs.active_server_id = "test".into();
+        settings.put(prefs);
+        settings.writer.flush();
+        dir
+    }
+
+    /// Opens a session with a file for its sound card.
+    fn on_file(
+        dir: &std::path::Path,
+    ) -> impl FnOnce(std::sync::Arc<nori_core::queue::Session>, SavedServer) -> Result<(), nori_host::session::OpenError> + '_ {
+        move |queue, profile| {
+            super::start_queue(dir, queue, profile, Box::new(WavOutput::new(dir.join("heard.wav"), 2.0)), true, None, nori_host::session::Session::open)
+        }
+    }
+
     fn answer(p: *mut std::ffi::c_char) -> serde_json::Value {
         assert!(!p.is_null(), "opened");
         let v = serde_json::from_str(&copy_c(p)).unwrap();
@@ -1738,6 +1762,18 @@ mod tests {
         let reopened = answer(unsafe { super::nori_ios_reopen(path.as_ptr()) });
         assert_eq!(reopened, opened);
         assert_eq!((reopened["kind"].as_str(), reopened["said"].as_str()), (Some("other"), Some("no saved server")));
+    }
+
+    /// A panic while a profile opens answers a failure, never an open.
+    #[test]
+    fn a_panic_while_opening_answers_a_failure() {
+        let _one = one_session();
+        let dir = saved_profile("ios-open-panic");
+        let failed = answer(super::open_answer(|| super::reopen(dir.path(), |_, _| panic!("a bug"))));
+        assert_eq!(failed["kind"], "other", "{failed}");
+        assert!(super::held().is_none());
+        let _close = Close;
+        assert!(super::open_answer(|| super::reopen(dir.path(), on_file(dir.path()))).is_null(), "the next reopen opens");
     }
 
 }

@@ -158,10 +158,10 @@ pub extern "C" fn nori_ios_song_menu(list: u64, index: i32, starred: i32, player
 
 /// Does menu line `action` (its `a`) for song `index` of list `list`; `on` for the heart and leaving it out of mixes. Lines the
 /// client draws itself (album, artist, playlist, sleep timer, share, details) do nothing here. Radio
-/// blocks: the songs played, -1 when the server could not be asked. Otherwise 1 done.
+/// blocks: the songs played, -1 when the server could not be asked. Otherwise 1 done. -1 when it failed.
 #[no_mangle]
 pub extern "C" fn nori_ios_song_act(list: u64, index: i32, action: i32, on: i32) -> i32 {
-    nori_core::door::door(|| {
+    nori_core::door::door_or(-1, || {
         let Some(song) = song_at(list, index) else { return if action == 11 { -1 } else { 0 } };
         if action == 11 {
             return play_radio(song);

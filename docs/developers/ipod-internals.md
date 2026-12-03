@@ -111,6 +111,9 @@ token and an index, so songs never cross the ABI twice.
 - Nothing generates the header. You keep it in step with the Rust doors by hand. The same holds for
   `NoriGrant` in `ios/Sound/NoriAudio.h` and `AudioGrant` in `output.rs`.
 - The render path pulls and stamps. It does not lock or allocate. A test counts its allocations.
+- A panic in a door answers the door's failure, never its success. `nori_core::door::door` answers zero
+  or NULL, so a door whose zero or NULL means success (`nori_ios_login`, `nori_ios_open`) names its
+  failure with `door_or`.
 
 ## Where to change things
 
