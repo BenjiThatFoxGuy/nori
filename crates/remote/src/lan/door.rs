@@ -275,15 +275,28 @@ fn accept_each(s: &Arc<Shared>, accepted: impl Iterator<Item = std::io::Result<T
                 continue;
             }
         };
-        if s.live.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
-            s.live.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
-        let s = s.clone();
-        let _ = std::thread::Builder::new().name("nori-door-in".into()).spawn(move || {
-            serve(&s, conn);
-            s.live.fetch_sub(1, Ordering::AcqRel);
-        });
+        // Over the cap, the connection is closed unread.
+        let Some(serving) = Serving::of(s) else { continue };
+        // A thread that fails to start, or a `serve` that panics, drops `serving` with it.
+        let _ = std::thread::Builder::new().name("nori-door-in".into()).spawn(move || serve(&serving.0, conn));
+    }
+}
+
+/// A connection counted in [`Shared::live`] while it lives.
+struct Serving(Arc<Shared>);
+
+impl Serving {
+    /// None when [`MAX_CONNECTIONS`] are served already.
+    fn of(s: &Arc<Shared>) -> Option<Serving> {
+        let serving = Serving(s.clone());
+        // Over the cap, the guard dropped takes its count back.
+        (s.live.fetch_add(1, Ordering::AcqRel) < MAX_CONNECTIONS).then_some(serving)
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -822,6 +835,23 @@ mod tests {
         assert!(door.sim.advance());
         assert_eq!(answer.recv_timeout(nori_testdir::STUCK), Ok(200), "answered at its time");
         unblock.send(()).unwrap();
+    }
+
+    /// A connection whose serving panics gives its place back: the cap's places are not used up.
+    #[test]
+    fn a_connection_that_panics_gives_its_place_back() {
+        let door = opened(Member { id: "desk".into(), ..Default::default() }, Access::Account("pw".into()), Box::new(|_, _| panic!("the handler fails")));
+        let send = serde_json::to_string(&Outgoing { body: Some(Body::Command { id: 1, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
+        let target = signed("pw", "POST", "/rest/noriRemote.send?dev=phone", send.as_bytes(), WALL_MS);
+        for _ in 0..MAX_CONNECTIONS {
+            let mut c = TcpStream::connect(("127.0.0.1", door.port())).unwrap();
+            write!(c, "POST {target} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{send}", send.len()).unwrap();
+            c.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+            let mut rest = Vec::new();
+            assert_eq!(c.read_to_end(&mut rest).map_err(|e| e.kind()), Ok(0), "closed unanswered");
+        }
+        eventually("every place is given back", || door.shared.live.load(Ordering::Acquire) == 0);
+        assert_eq!(request(door.port(), "pw", "GET", "/rest/noriRemote.poll?dev=phone", "").0, 200);
     }
 
     #[test]
