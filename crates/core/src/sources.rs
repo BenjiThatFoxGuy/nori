@@ -1613,6 +1613,49 @@ mod tests {
         assert_eq!(ids(&v.songs), [("in-a", Some("a"))]);
     }
 
+    /// A group's search shows what its members found though one of them fails, finds nothing, or
+    /// answers with an error or with what is no answer.
+    #[test]
+    fn a_groups_search_shows_what_answering_members_found() {
+        let found = r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"in-a","title":"One","artist":"Fay","album":"Fakes","duration":61}]}}}"#;
+        let b_answers: [(&str, fn(&Fake)); 4] = [
+            ("fails", |b| b.fail(nori_net::transport::FailureKind::Connect)),
+            ("finds nothing", |b| b.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#)),
+            ("errs", |b| b.answer(r#"{"subsonic-response":{"status":"failed","error":{"code":0,"message":"no"}}}"#)),
+            ("garbles", |b| b.answer("<html>")),
+        ];
+        for (what, b_answers) in b_answers {
+            let (_dir, g, a, b) = saved_group();
+            a.answer(found);
+            b_answers(&b);
+            let search = crate::search::SearchSession::new();
+            search.typed("one".into());
+            let view = block(search.ask(g.clone(), "one".into())).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let crate::search::SearchShown::Found { result } = view.expect("still the query").answer else { panic!("{what}: not answered") };
+            assert_eq!(result.songs.iter().map(|s| (s.id.as_str(), s.source.as_deref())).collect::<Vec<_>>(), [("in-a", Some("a"))], "{what}");
+        }
+    }
+
+    /// A group's search typed over while a member is slow shows nothing of the member's late answer.
+    #[test]
+    fn a_groups_search_typed_over_drops_a_slow_members_answer() {
+        let (_dir, g, a, b) = saved_group();
+        let found = |id: &str| format!(r#"{{"subsonic-response":{{"status":"ok","searchResult3":{{"song":[{{"id":"{id}","title":"One {id}","artist":"Fay","album":"Fakes","duration":61}}]}}}}}}"#);
+        a.answer(&found("in-a"));
+        b.answer(&found("in-b"));
+        *b.held.lock() = true;
+        let search = crate::search::SearchSession::new();
+        search.typed("one".into());
+        let mut ask = std::pin::pin!(search.ask(g.clone(), "one".into()));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(ask.as_mut(), &mut cx).is_pending(), "waiting on b");
+        search.typed("two".into());
+        b.release();
+        assert!(block(ask).unwrap().is_none(), "the answer to what was typed over is not applied");
+        let view = search.typed("two".into());
+        assert!(matches!(view.answer, crate::search::SearchShown::Asking { .. }), "{view:?}");
+    }
+
     /// A member removed from the saved profiles, or taken out of the group, while the group is in use is
     /// not read or written again: a list read and a favorite send nothing to it, and its queued song is a
     /// song of a source the profile does not have, which does not resolve.
