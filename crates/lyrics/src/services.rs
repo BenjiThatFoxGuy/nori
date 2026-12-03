@@ -10,7 +10,7 @@ use nori_time::Instant;
 use futures_util::lock::Mutex as AsyncMutex;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use nori_model::{alog, Lyrics, Song};
-use nori_net::transport::{Exchange, FailureKind, HttpStatus, Transport, TransportError};
+use nori_net::transport::{Exchange, HttpStatus, Transport};
 use nori_settings::lyrics_sources::{LyricsLookup, LyricsService};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -160,10 +160,8 @@ impl<'a> Ask<'a> {
             timeout_ms: (request_ms as u64).min(left) as u32,
             ..Default::default()
         };
-        let r = self.transport.send(request).await.map_err(|e| match e {
-            TransportError::Failed { kind: FailureKind::Timeout, .. } => Fail::Late,
-            _ => Fail::Unreachable,
-        })?;
+        // A request timing out is the network's doing as much as the service's: asked again next time.
+        let r = self.transport.send(request).await.map_err(|_| Fail::Unreachable)?;
         Ok((r.status, String::from_utf8_lossy(&r.body).into_owned()))
     }
 
@@ -737,7 +735,7 @@ pub(crate) mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use nori_net::transport::{TransportError, TransportResponse};
+    use nori_net::transport::{FailureKind, TransportError, TransportResponse};
     use nori_time::Duration;
 
     /// Answers by address, each answer taking `takes` on its clock, and remembers every request. Its
@@ -746,12 +744,14 @@ pub(crate) mod tests {
         pub(crate) pages: Mutex<Vec<(String, u16, String)>>,
         pub(crate) sent: Mutex<Vec<Exchange>>,
         pub(crate) takes: Mutex<Duration>,
+        /// How a request for an address it has no answer for fails.
+        pub(crate) fails: Mutex<FailureKind>,
         at: Arc<Mutex<Instant>>,
     }
 
     impl Default for Web {
         fn default() -> Web {
-            Web { pages: Mutex::default(), sent: Mutex::default(), takes: Mutex::default(), at: Arc::new(Mutex::new(Instant::now())) }
+            Web { pages: Mutex::default(), sent: Mutex::default(), takes: Mutex::default(), fails: Mutex::new(FailureKind::Connect), at: Arc::new(Mutex::new(Instant::now())) }
         }
     }
 
@@ -783,7 +783,7 @@ pub(crate) mod tests {
             let pages = self.pages.lock();
             match pages.iter().find(|(p, _, _)| request.url.starts_with(p.as_str())) {
                 Some((_, status, body)) => Ok(TransportResponse { status: *status, body: body.as_bytes().to_vec(), headers: Vec::new() }),
-                None => Err(TransportError::Failed { kind: nori_net::transport::FailureKind::Connect, detail: None }),
+                None => Err(TransportError::Failed { kind: *self.fails.lock(), detail: None }),
             }
         }
         fn address_changed(&self) {}
