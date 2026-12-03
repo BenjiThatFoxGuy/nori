@@ -194,21 +194,23 @@ fn parse(body: &str) -> Asked<Value> {
     })
 }
 
-/// A lookup with its error sorted: a 404 is a miss, anything else a failure (logged).
+/// A lookup with its error sorted: a 404 is a miss, no answer in time is unreachable, anything else a
+/// failure (logged).
 fn settle(service: LyricsService, r: Asked<Lookup>) -> Lookup {
     match r {
         Ok(l) => l,
         Err(Fail::Status(404)) => Lookup::Missing,
-        Err(Fail::Unreachable) => {
-            alog::info(&format!("{} lyrics failed: unreachable", service.name()));
+        // A slow network uses up a service's time as a slow service does: asked again next time.
+        Err(e @ (Fail::Unreachable | Fail::Late)) => {
+            let why = if matches!(e, Fail::Late) { "out of time" } else { "unreachable" };
+            alog::info(&format!("{} lyrics failed: {why}", service.name()));
             Lookup::Unreachable
         }
         Err(e) => {
             let why = match e {
                 Fail::Status(status) => HttpStatus(status).to_string(),
-                Fail::Late => "The lyrics request timed out".into(),
                 Fail::Shape(what) => what,
-                Fail::Unreachable => unreachable!("settled above"),
+                Fail::Unreachable | Fail::Late => unreachable!("settled above"),
             };
             alog::info(&format!("{} lyrics failed: {why}", service.name()));
             Lookup::Failed
@@ -658,7 +660,7 @@ async fn lyrics_plus_from(a: &Ask<'_>, host: &str, query: &str, song: &Song) -> 
         Ok(body) if !body.trim_start().starts_with('{') => return Lookup::Failed,
         Ok(body) => body,
         Err(Fail::Status(404)) => return Lookup::Missing,
-        Err(Fail::Unreachable) => return Lookup::Unreachable,
+        Err(Fail::Unreachable | Fail::Late) => return Lookup::Unreachable,
         Err(_) => return Lookup::Failed,
     };
     let meta = parse(&body).ok().and_then(|v| v.get("metadata").cloned());
@@ -822,7 +824,7 @@ pub(crate) mod tests {
     /// and one with too little left is not sent.
     #[test]
     fn a_service_has_its_time_and_no_more() {
-        for (takes, timeouts, found) in [(4_200, vec![3_000, 300], Lookup::Missing), (4_300, vec![3_000], Lookup::Failed)] {
+        for (takes, timeouts, found) in [(4_200, vec![3_000, 300], Lookup::Missing), (4_300, vec![3_000], Lookup::Unreachable)] {
             let web = Web::default();
             web.answer("https://lrclib.net/api/get", 404, "");
             web.answer("https://lrclib.net/api/search", 200, "[]");

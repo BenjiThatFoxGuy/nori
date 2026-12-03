@@ -209,7 +209,7 @@ enum FlightState {
     ToFetch { url: String },
     /// A fetch thread took it.
     Fetching,
-    /// Fetched: for a worker to decode.
+    /// Fetched, in the queue for a worker to decode (counted in [`Jobs::fetched`]).
     Fetched { bytes: Vec<u8> },
 }
 
@@ -972,17 +972,19 @@ impl<P: Paint> Inner<P> {
                     jobs.flights.remove(&job);
                 }
                 (_, Ok(bytes)) => {
-                    f.state = FlightState::Fetched { bytes };
+                    // `Fetched` only while it waits in the queue, counted: else it stays `Fetching` until
+                    // it is failed, and a view leaving it meanwhile counts nothing.
                     let queued = self.enqueue(&mut jobs, job, true);
                     if queued {
                         jobs.fetched += 1;
+                        jobs.flights.get_mut(&job).expect("held under the lock").state = FlightState::Fetched { bytes };
                     }
                     drop(jobs);
+                    #[cfg(test)]
+                    self.test.at(tests::Point::Fetched);
                     if !queued {
                         self.deliver(job, Err(Error::NoThread));
                     }
-                    #[cfg(test)]
-                    self.test.at(tests::Point::Fetched);
                 }
                 (_, Err(e)) => {
                     drop(jobs);
