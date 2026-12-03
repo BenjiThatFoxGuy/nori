@@ -145,11 +145,18 @@ pub fn jam_left(settings: &Settings) -> Option<SavedServer> {
 }
 
 /// A server named on the command line (`--url`, `--user`, `--password`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct GivenServer {
     pub url: String,
     pub user: String,
     pub password: String,
+}
+
+/// Without the password, so no log or failed assert shows it.
+impl std::fmt::Debug for GivenServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GivenServer").field("url", &self.url).field("user", &self.user).finish_non_exhaustive()
+    }
 }
 
 /// Saves `given` as a profile, unless one of its URL and user is saved (whose password it then sets,

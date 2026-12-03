@@ -114,13 +114,24 @@ fn a_device_playing_elsewhere_is_not_shown_to_the_system_as_playing_here() {
     phone.stop();
 }
 
+/// What a device's player showed: another device's playback, its state and its song.
+type Showing = (bool, State, Option<String>);
+
+/// What the player of the session `parts` shows.
+fn showing(parts: &Arc<Parts>) -> Showing {
+    let s = Handle::of(parts.clone());
+    let now = s.now();
+    (matches!(s.playback(), Playback::There(_)), now.state, now.song.map(|s| s.id).or_else(|| s.engine.status().id.map(|k| k.id)))
+}
+
 /// A device of the account with a session of its own: its engine on its own virtual clock, what its
-/// sound card heard, and the notices that its remote changed.
+/// sound card heard, and the notices that its remote changed with what its player showed at each.
 struct Desk {
     s: Session,
     card: Card,
     time: nori_engine::testing::Stepper<super::test_card::Pull>,
     heard: mpsc::Receiver<()>,
+    shown: Arc<Mutex<Vec<Showing>>>,
     door: Arc<Announced>,
     _dir: nori_testdir::TempDir,
 }
@@ -139,11 +150,20 @@ fn desk(name: &str, kind: DeviceKind, queue: &[&str]) -> Desk {
     let session = Arc::new(nori_core::queue::Session::new(settings.clone()));
     let (said, heard) = mpsc::channel();
     let said = Mutex::new(said);
-    let out: Out = Arc::new(move |s| {
-        if matches!(s, Said::Remote) {
-            let _ = said.lock().unwrap().send(());
-        }
-    });
+    let parts: Arc<std::sync::OnceLock<std::sync::Weak<Parts>>> = Arc::default();
+    let shown: Arc<Mutex<Vec<Showing>>> = Arc::default();
+    let out: Out = {
+        let (parts, shown) = (parts.clone(), shown.clone());
+        Arc::new(move |s| {
+            if matches!(s, Said::Remote) {
+                // Read as the notice is given: a state replaced before the test reads it is kept too.
+                if let Some(p) = parts.get().and_then(std::sync::Weak::upgrade) {
+                    shown.lock().unwrap().push(showing(&p));
+                }
+                let _ = said.lock().unwrap().send(());
+            }
+        })
+    };
     let card = Card::new();
     let clock = Virtual::default();
     let time = Stepper::new(clock.clone(), card.pull.clone());
@@ -153,6 +173,7 @@ fn desk(name: &str, kind: DeviceKind, queue: &[&str]) -> Desk {
     let device = RemoteMe { name: name.into(), kind };
     let open = Open { http: Patient::new(), discovery: Some(door.clone()), out, tasks: Standing::new(), device, ..test_open(session, dir.path(), profile, Box::new(card.clone())) };
     let s = Session::open_on(open, clock).unwrap();
+    let _ = parts.set(s.weak());
     let songs: Vec<Song> = SONGS.iter().map(|(id, _)| Song { id: (*id).into(), title: id.to_uppercase(), duration: 30, suffix: "wav".into(), ..Default::default() }).collect();
     s.core.download_queue(songs.clone()).unwrap();
     s.core.download_settle(songs.iter().map(nori_core::Keyed::key).collect(), vec![true; songs.len()]).unwrap();
@@ -164,7 +185,7 @@ fn desk(name: &str, kind: DeviceKind, queue: &[&str]) -> Desk {
     s.core.session.register(songs);
     s.core.session.set(queue.iter().map(|id| ItemKey::own(*id)).collect(), Some(0), false, None);
     s.engine.queue_changed();
-    Desk { s, card, time, heard, door, _dir: dir }
+    Desk { s, card, time, heard, shown, door, _dir: dir }
 }
 
 impl Desk {
@@ -174,14 +195,13 @@ impl Desk {
         (secs, (secs >= 1.0).then(|| self.card.last_second_hz()))
     }
 
-    /// Waits for the remote's notices until `ready`, each state the player showed meanwhile kept.
-    fn until(&self, what: &str, shown: &mut Vec<(bool, State, Option<String>)>, ready: impl Fn(&Desk) -> bool) {
+    /// Waits for the remote's notices until `ready`, what the player showed at each kept in `shown`.
+    fn until(&self, what: &str, shown: &mut Vec<Showing>, ready: impl Fn(&Desk) -> bool) {
         let until = Instant::now() + nori_testdir::STUCK;
         while !ready(self) {
             self.heard.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("{what}"));
-            let now = self.s.now();
-            shown.push((matches!(self.s.playback(), Playback::There(_)), now.state, now.song.map(|s| s.id).or_else(|| self.s.engine.status().id.map(|k| k.id))));
         }
+        shown.append(&mut self.shown.lock().unwrap());
     }
 
     fn remote(&self) -> Arc<Remote> {

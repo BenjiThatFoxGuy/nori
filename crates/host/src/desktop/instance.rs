@@ -6,14 +6,15 @@
 //! program on the port has seen; the launch then sends the server it names, or `none`; the holder
 //! answers `shown` or `ending`. No app runs on the directory without its lock: a launch not told `shown`
 //! by a holder that proved itself (the holder ending, its port closed or taken by another program) waits
-//! for the lock to come free, and opens nothing if it does not.
+//! for the lock to come free, however long that takes. Only a file system that locks nothing lets the app
+//! run without it.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::GivenServer;
@@ -25,17 +26,18 @@ const LOCK: &str = "desktop.lock";
 /// reads the file or takes the directory.
 const PORT: &str = "desktop.port";
 /// How long a later launch waits for the running app to show its window, covering the app still
-/// starting, and as long again for an app that is ending to end; the running app waits as long for a
-/// connection's ask line.
+/// starting; the running app waits as long for a connection's ask line.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// Connections the running app reads asks from at once, each on a thread of its own; later ones are
-/// hung up on.
+/// told it is busy.
 const MOST_ASKING: usize = 8;
 /// The running app's answer that its window shows. Nightlies before 1.3.0 read any first byte, the answer
 /// token's first, as this answer.
 const SHOWN: &[u8] = b"shown\n";
 /// The running app's answer that it is ending and shows no window.
 const ENDING: &[u8] = b"ending\n";
+/// The running app's answer, in place of its proof, that it reads as many asks as it may.
+const BUSY: &[u8] = b"busy\n";
 /// The longest line a server's fields make, hex coded: longer is no server.
 const GIVEN_MOST: u64 = 16 << 10;
 
@@ -45,8 +47,11 @@ pub enum Claim {
     Held(Held),
     /// The app already running on the directory showed its window.
     Shown,
-    /// The app running on the directory neither showed its window nor let the directory go.
+    /// The app running on the directory did not show its window: it is busy.
     Unanswered,
+    /// The directory's file system locks no files (some network shares): the app runs without the lock,
+    /// as before 1.3.0.
+    Unlocked(io::Error),
 }
 
 /// The directory's app lock and the port later launches ask on.
@@ -82,14 +87,16 @@ pub struct Ask {
 
 /// Takes `data` for this process, or asks the app that holds it to show its window and open `server`.
 pub fn claim(data: &Path, server: Option<&GivenServer>) -> io::Result<Claim> {
-    claim_waiting(data, server, ANSWER_WAIT, ANSWER_WAIT)
+    claim_waiting(data, server, ANSWER_WAIT)
 }
 
-/// As [`claim`], a launch waiting `answer` for each answer and `end` for an app that did not show its
-/// window to let the directory go; holding the directory, it gives each later launch `answer` to ask.
-fn claim_waiting(data: &Path, server: Option<&GivenServer>, answer: Duration, end: Duration) -> io::Result<Claim> {
-    let port = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(data.join(PORT))?;
-    port.lock()?;
+/// As [`claim`], a launch waiting `answer` for each answer; holding the directory, it gives each later
+/// launch `answer` to ask.
+fn claim_waiting(data: &Path, server: Option<&GivenServer>, answer: Duration) -> io::Result<Claim> {
+    let port = port_file(data)?;
+    if let Err(e) = port.lock() {
+        return Ok(Claim::Unlocked(e));
+    }
     // Unlocked when this returns, however it returns.
     let mut port = Locked(port);
     let lock = OpenOptions::new().write(true).create(true).truncate(false).open(data.join(LOCK))?;
@@ -101,20 +108,32 @@ fn claim_waiting(data: &Path, server: Option<&GivenServer>, answer: Duration, en
             match ask(&said, server, answer) {
                 Asked::Shown => return Ok(Claim::Shown),
                 Asked::Silent => return Ok(Claim::Unanswered),
-                Asked::Gone => match lock_within(lock, end)? {
-                    Some(lock) => lock,
-                    None => return Ok(Claim::Unanswered),
-                },
+                Asked::Gone => {
+                    lock.lock()?;
+                    Locked(lock)
+                }
             }
         }
-        Err(TryLockError::Error(e)) => return Err(e),
+        Err(TryLockError::Error(e)) => return Ok(Claim::Unlocked(e)),
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let (ask, proof) = (token(), token());
+    #[cfg(unix)]
+    port.0.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     port.0.set_len(0)?;
     port.0.rewind()?;
     write!(port.0, "{} {} {ask} {proof}", listener.local_addr()?.port(), std::process::id())?;
     Ok(Claim::Held(Held { listener, ask, proof, wait: answer, asking: Arc::default(), _lock: lock }))
+}
+
+/// The port file of `data`. Its tokens let whoever reads them open a server in the app: on Unix only this
+/// user may read it; on Windows it takes the folder's access list, which in %LOCALAPPDATA% is the user's.
+fn port_file(data: &Path) -> io::Result<File> {
+    let mut open = OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(data.join(PORT))
 }
 
 /// What the holder of a directory answered an ask.
@@ -122,7 +141,7 @@ fn claim_waiting(data: &Path, server: Option<&GivenServer>, answer: Duration, en
 enum Asked {
     /// Its window shows: it said so with its proof.
     Shown,
-    /// Nothing within the wait: it runs on, busy.
+    /// Nothing within the wait, or too busy to read the ask: it runs on.
     Silent,
     /// Anything else: it is ending, its port is closed, or another program has the port. The directory
     /// is free once its lock is.
@@ -145,6 +164,9 @@ fn ask(said: &str, server: Option<&GivenServer>, wait: Duration) -> Asked {
         stream.write_all(format!("show {ask}\n").as_bytes())?;
         let mut heard = BufReader::new(stream.try_clone()?);
         let said = line(&mut heard, proof.as_ref().map_or(1, String::len))?;
+        if said == BUSY {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         if proof.as_ref().is_none_or(|proof| said != proof.as_bytes()) {
             return Ok(false);
         }
@@ -183,20 +205,6 @@ fn server_of(line: &str) -> Option<GivenServer> {
     Some(GivenServer { url, user, password })
 }
 
-/// `lock`, taken once the app holding it lets it go, within `wait`; None if it still holds it then. A
-/// thread waits in a blocking lock; given up on, it unlocks the file once it gets it.
-fn lock_within(lock: File, wait: Duration) -> io::Result<Option<Locked>> {
-    let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::Builder::new().name("nori-instance-wait".into()).spawn(move || {
-        let _ = tx.send(lock.lock().map(|()| Locked(lock)));
-    })?;
-    match rx.recv_timeout(wait) {
-        Ok(locked) => locked.map(Some),
-        Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other("the wait for the lock ended")),
-    }
-}
-
 /// Lets the running app take the foreground: this launch, started by the user, may; a process in the
 /// background may not.
 #[cfg(windows)]
@@ -230,8 +238,11 @@ impl Held {
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        // Over the cap, hung up on at once: that launch waits for the lock.
-                        let Some(reading) = Reading::of(&asking) else { continue };
+                        // Over the cap, told so at once: that launch ends.
+                        let Some(reading) = Reading::of(&asking) else {
+                            let _ = (&stream).write_all(BUSY);
+                            continue;
+                        };
                         let (line, proof, show) = (line.clone(), proof.clone(), show.clone());
                         crate::spawn("nori-instance-ask", move || {
                             let _reading = reading;
@@ -316,7 +327,7 @@ mod tests {
     /// A launch on `data` that waits for its answer, and as holder for each ask, as long as a busy
     /// machine may take.
     fn launch(data: &Path) -> io::Result<Claim> {
-        claim_waiting(data, None, nori_testdir::STUCK, nori_testdir::STUCK)
+        claim_waiting(data, None, nori_testdir::STUCK)
     }
 
     fn held(data: &Path) -> Held {
@@ -331,6 +342,7 @@ mod tests {
             Claim::Held(_) => "held",
             Claim::Shown => "shown",
             Claim::Unanswered => "unanswered",
+            Claim::Unlocked(_) => "unlocked",
         }
     }
 
@@ -358,11 +370,6 @@ mod tests {
             ask.answer();
         });
         rx
-    }
-
-    /// A launch on `data` that waits `end` for an app that is ending to end.
-    fn launch_ending_within(data: &Path, end: Duration) -> io::Result<Claim> {
-        claim_waiting(data, None, nori_testdir::STUCK, end)
     }
 
     /// A launch on `data` from a thread of its own; holding the directory, it answers every ask.
@@ -396,26 +403,6 @@ mod tests {
         assert_eq!(asks.unwrap().try_iter().count(), 1);
     }
 
-    /// An app that says it ends but runs on keeps the directory: the launch it told opens nothing.
-    #[test]
-    fn a_launch_told_the_app_ends_opens_nothing_while_it_runs_on() {
-        let data = nori_testdir::TempDir::new("instance");
-        let first = held(&data);
-        first.serve(drop);
-        assert_eq!(outcome(launch_ending_within(&data, Duration::from_millis(200))), "unanswered");
-    }
-
-    /// A holder whose port has closed holds the directory until it has ended.
-    #[test]
-    fn a_holder_whose_port_closed_keeps_the_directory_until_it_ends() {
-        let data = nori_testdir::TempDir::new("instance");
-        let Held { listener, _lock, .. } = held(&data);
-        drop(listener);
-        assert_eq!(outcome(launch_ending_within(&data, Duration::from_millis(200))), "unanswered");
-        drop(_lock);
-        assert_eq!(outcome(launch(&data)), "held");
-    }
-
     /// The port file names a port another program listens on now: whatever it says, the launch takes the
     /// directory only once its holder has let it go.
     #[test]
@@ -436,7 +423,7 @@ mod tests {
             std::fs::write(data.join(PORT), format!("{} {rest}", stranger.local_addr().unwrap().port())).unwrap();
             let launch = {
                 let data = data.clone();
-                std::thread::spawn(move || claim_waiting(&data, Some(&given()), nori_testdir::STUCK, nori_testdir::STUCK).unwrap())
+                std::thread::spawn(move || claim_waiting(&data, Some(&given()), nori_testdir::STUCK).unwrap())
             };
             let (mut stream, _) = stranger.accept().unwrap();
             let mut heard = BufReader::new(stream.try_clone().unwrap());
@@ -456,6 +443,23 @@ mod tests {
         GivenServer { url: "https://music.example/a b".into(), user: "ann".into(), password: "pw with spaces".into() }
     }
 
+    /// Only its user reads the port file's tokens, a wider one left from before too.
+    #[cfg(unix)]
+    #[test]
+    fn only_its_user_reads_the_port_file() {
+        use std::os::unix::fs::PermissionsExt;
+        for wider in [None, Some(0o644)] {
+            let data = nori_testdir::TempDir::new("instance");
+            if let Some(mode) = wider {
+                std::fs::write(data.join(PORT), "").unwrap();
+                std::fs::set_permissions(data.join(PORT), std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let _held = held(&data);
+            let mode = std::fs::metadata(data.join(PORT)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{wider:?}");
+        }
+    }
+
     /// A later launch naming a server on its command line hands it to the running app, as a first
     /// launch naming it opens it.
     #[test]
@@ -467,7 +471,7 @@ mod tests {
             let _ = tx.send(ask.take_server());
             ask.answer();
         });
-        assert_eq!(outcome(claim_waiting(&data, Some(&given()), nori_testdir::STUCK, nori_testdir::STUCK)), "shown");
+        assert_eq!(outcome(claim_waiting(&data, Some(&given()), nori_testdir::STUCK)), "shown");
         assert_eq!(outcome(launch(&data)), "shown", "a launch naming none");
         assert_eq!(named.try_iter().collect::<Vec<_>>(), [Some(given()), None]);
     }
@@ -531,7 +535,7 @@ mod tests {
     fn a_holder_that_does_not_answer_keeps_the_directory() {
         let data = nori_testdir::TempDir::new("instance");
         let _first = held(&data);
-        assert_eq!(outcome(claim_waiting(&data, None, Duration::from_millis(200), nori_testdir::STUCK)), "unanswered");
+        assert_eq!(outcome(claim_waiting(&data, None, Duration::from_millis(200))), "unanswered");
     }
 
     /// A launch that asks only after the running app took its connection is answered.
@@ -552,18 +556,17 @@ mod tests {
         assert_eq!(asks.try_iter().count(), 1);
     }
 
-    /// Connections past the cap are hung up on at once, and a launch among them opens nothing while the
-    /// app runs; once they
-    /// go, launches are answered again.
+    /// Connections past the cap are told at once that the app is busy, and a launch among them opens
+    /// nothing; once they go, launches are answered again.
     #[test]
-    fn asks_past_the_cap_are_hung_up_on() {
+    fn asks_past_the_cap_are_told_the_app_is_busy() {
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let asks = answering(&first);
         let (port, _) = written(&data);
         let silent: Vec<_> = (0..MOST_ASKING).map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap()).collect();
         reading(&first, MOST_ASKING);
-        assert_eq!(outcome(launch_ending_within(&data, Duration::from_millis(200))), "unanswered");
+        assert_eq!(outcome(launch(&data)), "unanswered");
         drop(silent);
         reading(&first, 0);
         assert_eq!(outcome(launch(&data)), "shown");
