@@ -610,7 +610,12 @@ fn start_queue(
     Ok(())
 }
 
-fn open_saved(dir: &Path, server_id: &str) -> Result<(), OpenError> {
+/// Opens saved server `server_id` (empty: the active one) under `dir` through `start`.
+fn open_saved(
+    dir: &Path,
+    server_id: &str,
+    start: impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError>,
+) -> Result<(), OpenError> {
     if held().is_some() {
         return Err(OpenError::Other("already open".into()));
     }
@@ -627,11 +632,47 @@ fn open_saved(dir: &Path, server_id: &str) -> Result<(), OpenError> {
         nori_core::cert::forget_unused_client_certs(&dir.to_string_lossy(), servers);
     }
     let profile = saved(&prefs, server_id).ok_or_else(|| "no saved server".to_string())?;
-    start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), Session::open)?;
+    start(queue, profile)?;
     if BACKGROUND.load(Ordering::Relaxed) {
         with_session(|s| s.in_sight(false));
     }
     Ok(())
+}
+
+/// A session on this device's sound card, finding nearby devices through Bonjour.
+fn on_device(dir: &Path) -> impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError> + '_ {
+    move |queue, profile| {
+        start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), Session::open)
+    }
+}
+
+/// Closes the open session, if any, and opens the active saved server under `dir` through `start`.
+fn reopen(
+    dir: &Path,
+    start: impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError>,
+) -> Result<(), OpenError> {
+    // The saved list may have been changed through another handle on the database.
+    with_session(|s| s.core.session.settings.writer.flush());
+    let next = crate::account::opened(dir).ok().and_then(|(_, p)| p.active_server().cloned());
+    closing(|s| s.close_for(next.as_ref()));
+    crate::pages::forget_lists();
+    open_saved(dir, "", start)
+}
+
+/// A door's answer to opening a profile with `open`: NULL once open; otherwise JSON to free, `{kind,
+/// said}`: why, as far as the core names it (`storage`, `repairing`, `noProvider`, else `other`), and what
+/// went wrong in English.
+fn open_answer(open: impl FnOnce() -> Result<(), OpenError>) -> *mut c_char {
+    nori_core::door::door(|| {
+        let Err(e) = open() else { return std::ptr::null_mut() };
+        let kind = match e.unopened() {
+            nori_core::Unopened::Storage => "storage",
+            nori_core::Unopened::Repairing => "repairing",
+            nori_core::Unopened::NoProvider => "noProvider",
+            nori_core::Unopened::Other => "other",
+        };
+        c(&serde_json::json!({ "kind": kind, "said": e.to_string() }).to_string()).into_raw()
+    })
 }
 
 fn text(p: *const c_char) -> Option<String> {
@@ -642,10 +683,6 @@ fn text(p: *const c_char) -> Option<String> {
         .to_str()
         .ok()
         .map(str::to_owned)
-}
-
-fn err_ptr(msg: &str) -> *mut c_char {
-    c(msg).into_raw()
 }
 
 /// `p` as an owned string; empty for NULL or invalid UTF-8.
@@ -698,9 +735,7 @@ pub unsafe extern "C" fn nori_ios_on_report(cb: Option<ReportFn>) {
 }
 
 /// Opens the saved server `server_id` (empty: the active one) under `data_dir` and starts playback's
-/// session. `NULL` on success; otherwise JSON to free with `nori_ios_free`, `{kind, said}`: why, as far as
-/// the core names it (`storage`, `repairing`, `noProvider`, else `other`), and what went wrong in English.
-/// A failure leaves no session open.
+/// session. As [`open_answer`]; a failure leaves no session open.
 ///
 /// # Safety
 /// Both pointers are NUL-terminated UTF-8, or `NULL`.
@@ -709,24 +744,10 @@ pub unsafe extern "C" fn nori_ios_open(
     data_dir: *const c_char,
     server_id: *const c_char,
 ) -> *mut c_char {
-    nori_core::door::door(|| {
-        let failed = |e: OpenError| {
-            let kind = match e.unopened() {
-                nori_core::Unopened::Storage => "storage",
-                nori_core::Unopened::Repairing => "repairing",
-                nori_core::Unopened::NoProvider => "noProvider",
-                nori_core::Unopened::Other => "other",
-            };
-            err_ptr(&serde_json::json!({ "kind": kind, "said": e.to_string() }).to_string())
-        };
-        let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
-            return failed(OpenError::Other("unreadable path".into()));
-        };
+    open_answer(|| {
+        let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
         let id = text(server_id).unwrap_or_default();
-        match open_saved(Path::new(&dir), &id) {
-            Ok(()) => std::ptr::null_mut(),
-            Err(e) => failed(e),
-        }
+        open_saved(Path::new(&dir), &id, on_device(Path::new(&dir)))
     })
 }
 
@@ -743,26 +764,16 @@ pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i
     })
 }
 
-/// Closes the open session, if any, and opens the active saved server in its place. As
-/// [`nori_ios_open`] for the answer.
+/// Closes the open session, if any, and opens the active saved server in its place: the answer as
+/// [`nori_ios_open`]'s.
 ///
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or `NULL`.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut c_char {
-    nori_core::door::door(|| {
-        let Some(dir) = text(data_dir).filter(|d| !d.is_empty()) else {
-            return err_ptr("unreadable path");
-        };
-        // The saved list may have been changed through another handle on the database.
-        with_session(|s| s.core.session.settings.writer.flush());
-        let next = crate::account::opened(Path::new(&dir)).ok().and_then(|(_, p)| p.active_server().cloned());
-        closing(|s| s.close_for(next.as_ref()));
-        crate::pages::forget_lists();
-        match open_saved(Path::new(&dir), "") {
-            Ok(()) => std::ptr::null_mut(),
-            Err(e) => err_ptr(&e.to_string()),
-        }
+    open_answer(|| {
+        let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
+        reopen(Path::new(&dir), on_device(Path::new(&dir)))
     })
 }
 
@@ -1708,4 +1719,25 @@ mod tests {
         let prefs = super::with_session(|s| s.core.session.settings.current().unwrap()).unwrap();
         assert_eq!(prefs.auto_mix, AutoMixMode::Dj);
     }
+
+    fn answer(p: *mut std::ffi::c_char) -> serde_json::Value {
+        assert!(!p.is_null(), "opened");
+        let v = serde_json::from_str(&copy_c(p)).unwrap();
+        unsafe { crate::nori_ios_free(p) };
+        v
+    }
+
+    /// A profile switch that fails says why as the launch's open does: the kind the app words, and what
+    /// went wrong.
+    #[test]
+    fn a_failed_reopen_says_why_as_an_open_does() {
+        let _one = one_session();
+        let dir = nori_testdir::TempDir::new("ios-reopen-none");
+        let path = CString::new(dir.path().to_str().unwrap()).unwrap();
+        let opened = answer(unsafe { super::nori_ios_open(path.as_ptr(), std::ptr::null()) });
+        let reopened = answer(unsafe { super::nori_ios_reopen(path.as_ptr()) });
+        assert_eq!(reopened, opened);
+        assert_eq!((reopened["kind"].as_str(), reopened["said"].as_str()), (Some("other"), Some("no saved server")));
+    }
+
 }

@@ -308,7 +308,12 @@ final class Core {
 
     /// Opens the active saved profile: nil once it did, else why not, worded. Blocks: off the main thread.
     static func open() -> String? {
-        guard let failed = dataDirectory().path.withCString({ takenJSON(nori_ios_open($0, nil)) }) as? [String: Any] else { return nil }
+        dataDirectory().path.withCString { unopened(nori_ios_open($0, nil)) }
+    }
+
+    /// Why a profile did not open, worded, from an open's `{kind, said}`; nil once it opened.
+    private static func unopened(_ answer: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let failed = takenJSON(answer) as? [String: Any] else { return nil }
         return Say.unopened(kind: failed["kind"] as? String ?? "", said: failed["said"] as? String ?? "")
     }
 
@@ -324,10 +329,7 @@ final class Core {
         DispatchQueue.global(qos: .userInitiated).async {
             let failed = Core.open()
             DispatchQueue.main.async {
-                guard let failed else {
-                    self.unopened = nil
-                    return self.opened()
-                }
+                guard let failed else { return self.opened() }
                 self.notOpened(name, failed)
             }
         }
@@ -497,13 +499,27 @@ final class Core {
         NotificationCenter.default.post(name: .noriNow, object: nil)
     }
 
-    /// Closes the open session and opens the active saved server; nil when it opened, otherwise why
-    /// not. Blocks: call it off the main thread.
+    /// Closes the open session and opens the active saved profile in its place, and the pages read it. One that
+    /// did not open shows its name and why over the pages, with Try Again; none saved, the pages say so. nil once
+    /// it opened or none is saved, else why not, worded. Blocks: off the main thread.
+    @discardableResult
     static func reopen() -> String? {
-        dataDirectory().path.withCString { taken(nori_ios_reopen($0)) }
+        let dir = dataDirectory().path
+        guard let failed = dir.withCString({ unopened(nori_ios_reopen($0)) }) else {
+            DispatchQueue.main.async { Core.shared.opened() }
+            return nil
+        }
+        let active = dir.withCString { takenJSON(nori_ios_active($0)) } as? [String: Any]
+        guard active?.isEmpty != true else {
+            DispatchQueue.main.async { Core.shared.opened() }
+            return nil
+        }
+        DispatchQueue.main.async { Core.shared.notOpened(active?["label"] as? String ?? "", failed) }
+        return failed
     }
 
     func opened() {
+        unopened = nil
         rules = (takenJSON(nori_ios_rules()) as? [String: Any]).map(Rules.init) ?? Rules()
         refresh()
         readJam()
@@ -517,11 +533,8 @@ final class Core {
     /// Opens the active profile in place of the open one, a jam joined or left, and says `note` once open.
     private func switchProfile(_ note: String?) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let failed = Core.reopen()
-            DispatchQueue.main.async {
-                Core.shared.opened()
-                if let words = failed ?? note { Toast.show(words) }
-            }
+            guard Core.reopen() == nil, let note else { return }
+            DispatchQueue.main.async { Toast.show(note) }
         }
     }
 
