@@ -229,6 +229,10 @@ impl Provider for Test {
     }
 
     fn rules(&mut self, profile: provider::Profile, _: bool) -> Option<provider::ProfileRules> {
+        // A profile with a Home of its own, which fails to come.
+        if profile.name == "feed" {
+            return Some(provider::ProfileRules { account: false, downloads: false, radio: false, feed: true, stars: false, scrobbles: false, sections: Vec::new(), measures: false, ahead: None });
+        }
         (profile.name == "ended").then(|| {
             let account = self.ended == Some(false);
             provider::ProfileRules { account, downloads: false, radio: false, feed: false, stars: account, scrobbles: false, sections: Vec::new(), measures: false, ahead: None }
@@ -250,6 +254,7 @@ impl Provider for Test {
         }
         Ok(match request {
             provider::Request::Song(id) if id == "trap" => panic!("told to"),
+            provider::Request::HomeFeed => return Err(Error { kind: nori_plugin_sdk::types::ErrorKind::Network, detail: "no feed".into() }),
             provider::Request::Song(id) if id == "who" => provider::Page::OneSong(Some(song(self.opened.clone()))),
             // A playlist of three pages, a request each: what came is shown before each next one is asked.
             provider::Request::Playlist(id) if id == "test-long" => {
