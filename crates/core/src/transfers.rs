@@ -63,7 +63,7 @@ impl Core {
             let c = self.db.lock();
             let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", crate::db::in_profile!(), " AND done=1 AND album_id=?1 AND nullif(server, sid()) IS ?2 ORDER BY ts DESC"), crate::db::items::SONG))?;
             let rows = st.query_map(rusqlite::params![id, source], |r| crate::db::items::song(r, 0))?;
-            rows.filter_map(|s| s.ok()).collect::<Vec<_>>()
+            crate::db::decoded(rows, "downloads")?
         };
         Ok(crate::library::downloaded_album(songs))
     }
@@ -150,7 +150,7 @@ impl Core {
             let c = self.db.lock();
             let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
             let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
-            rows.collect::<rusqlite::Result<_>>()?
+            crate::db::decoded(rows, "songs")?
         };
         self.queue_downloads(rows)
     }
