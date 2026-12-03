@@ -15,8 +15,6 @@ const MAX_CONNECTIONS: usize = 16;
 const HEAD_MOST: u64 = 16 << 10;
 /// Bytes of a request's body (a UPnP event's XML).
 const BODY_MOST: usize = 1 << 20;
-/// How long a connection waits for its request.
-const READ_WAIT: Duration = Duration::from_secs(10);
 
 pub(crate) struct Request {
     pub method: String,
@@ -55,7 +53,8 @@ pub(crate) struct Door {
 }
 
 impl Door {
-    pub fn open(answer: Answer) -> std::io::Result<Door> {
+    /// Each connection waits at most `request_wait` for its request.
+    pub fn open(request_wait: Duration, answer: Answer) -> std::io::Result<Door> {
         let listener = TcpListener::bind(("0.0.0.0", 0))?;
         let port = listener.local_addr()?.port();
         let closed = Arc::new(AtomicBool::new(false));
@@ -72,7 +71,7 @@ impl Door {
                 }
                 let (answer, live) = (answer.clone(), live.clone());
                 let _ = std::thread::Builder::new().name("nori-plugin-door-in".into()).spawn(move || {
-                    let _ = conn.set_read_timeout(Some(READ_WAIT));
+                    let _ = conn.set_read_timeout(Some(request_wait));
                     if let Some(request) = conn.try_clone().ok().and_then(|c| read(&mut BufReader::new(c))) {
                         answer(request, conn);
                     }

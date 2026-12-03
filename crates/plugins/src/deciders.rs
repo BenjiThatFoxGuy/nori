@@ -15,7 +15,7 @@ use crate::runtime::types as t;
 use crate::worker::DECIDE_FUEL;
 use crate::{Plugins, Worker};
 
-/// A decider on a command's path (a press, a focus change, shuffle turned on).
+/// A decider on a command's path (a press, a focus change, shuffle turned on), on the plugin host's clock.
 const SHORT: Duration = Duration::from_millis(50);
 /// Any other.
 const LONG: Duration = Duration::from_millis(250);
@@ -33,11 +33,11 @@ impl Plugins {
     /// `nori` passed through each deciding plugin's `ask` in turn, within `budget`; an answer `fits`
     /// refuses is passed over.
     fn decided<T: Clone + Send + 'static>(&self, nori: T, budget: Duration, fits: impl Fn(&T) -> bool, ask: impl Fn(&mut crate::Store, &crate::runtime::Plugin, T) -> wasmtime::Result<Option<T>> + Clone + Send + 'static) -> Option<T> {
-        let mut answer: Option<T> = None;
+        let (mut answer, clock): (Option<T>, _) = (None, self.tasks());
         for (_, w) in self.deciding_workers() {
             let so_far = answer.clone().unwrap_or_else(|| nori.clone());
             let ask = ask.clone();
-            if let Some(v) = w.decide(budget, move |s, p| ask(s, p, so_far)).flatten().filter(|v| fits(v)) {
+            if let Some(v) = w.decide(&*clock, budget, move |s, p| ask(s, p, so_far)).flatten().filter(|v| fits(v)) {
                 answer = Some(v);
             }
         }
@@ -183,10 +183,10 @@ impl Deciders for Plugins {
     }
 
     fn media_button(&self, press: Press, nori: ButtonAct) -> Option<ButtonAct> {
-        let mut answer = None;
+        let (mut answer, clock) = (None, self.tasks());
         for (id, worker) in self.deciding_workers() {
             let so_far = answer.unwrap_or(nori);
-            let asked = worker.decide(SHORT, move |s, p| {
+            let asked = worker.decide(&*clock, SHORT, move |s, p| {
                 let n = match so_far {
                     ButtonAct::PlayPause => w::ButtonAct::PlayPause,
                     ButtonAct::Next => w::ButtonAct::Next,
