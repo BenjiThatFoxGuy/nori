@@ -786,9 +786,34 @@ if (!only || only.includes("eq")) {
   await (await page.$$("#sound-profiles .profile .glyph"))[at].click();
   await listed(false);
   const headphones = await page.$eval("#headphones", (e) => ({ download: !!e.querySelector(".chip"), search: !!e.querySelector("input[type=search]") }));
-  report.eq = { saved, headphones };
+  // The headphones clicked are the ones applied, though the field changed after their row was drawn and
+  // its hits for the new words are not in yet. The sound before is kept as a profile, used again after.
+  if (headphones.download) {
+    await page.click("#headphones .chip");
+    await page.waitForSelector("#headphones input[type=search]", { timeout: 60000 });
+  }
+  await page.type("#sound-profiles .save .field", "Check before");
+  await page.click("#sound-profiles .save .chip");
+  await page.waitForFunction(() => [...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
+  await page.type("#headphones input[type=search]", "HD 6");
+  await page.waitForSelector("#headphones .line", { timeout: 10000 });
+  const clicked = await page.evaluate(() => {
+    const field = document.querySelector("#headphones input[type=search]");
+    field.value = "zzqxw";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    const row = document.querySelector("#headphones .line");
+    row.click();
+    return row.firstElementChild.textContent;
+  });
+  const said = await (await page.waitForFunction(() => document.querySelector("#headphones .note")?.textContent, { timeout: 60000 })).jsonValue();
+  const before = (await page.$$eval("#sound-profiles .profile .line", (b) => b.map((x) => x.textContent.trim()))).findIndex((x) => x.includes("Check before"));
+  await (await page.$$("#sound-profiles .profile .line"))[before].click();
+  await (await page.$$("#sound-profiles .profile .glyph"))[before].click();
+  await page.waitForFunction(() => ![...document.querySelectorAll("#sound-profiles .profile .line")].some((x) => x.textContent.includes("Check before")), { timeout: 10000 });
+  report.eq = { saved, headphones, clicked, said };
   expect(at >= 0, "a sound saved under a name is listed and removed");
   expect(headphones.download || headphones.search, "the headphones part offers the AutoEQ list or its search");
+  expect(said.includes(clicked) && !said.includes("Couldn’t"), "the headphones clicked are applied, though the field changed after their row was drawn");
 }
 
 if (!only || only.includes("albumfind")) {
