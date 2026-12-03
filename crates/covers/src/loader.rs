@@ -210,13 +210,6 @@ enum FlightState {
     Fetched { bytes: Vec<u8> },
 }
 
-impl FlightState {
-    /// Waiting for a thread: a flight every waiter left is dropped then.
-    fn waiting(&self) -> bool {
-        matches!(self, FlightState::Queued { .. } | FlightState::ToFetch { .. } | FlightState::Fetched { .. })
-    }
-}
-
 /// What a worker does with a flight it took.
 enum Work {
     /// Reads the kept file at `url`, or hands the flight to a fetch thread.
@@ -236,7 +229,7 @@ enum Pool {
 
 struct Jobs<P> {
     flights: HashMap<Job, Flight<P>>,
-    /// Unstarted flights, newest last. Cancelled ones stay until a worker skips them.
+    /// Flights waiting for a worker, newest last: each once, while it waits.
     queue: Vec<Job>,
     /// Running worker threads, how many of them are waiting, and how many are on their way back to the
     /// queue: handing a cover to its callbacks, or done with one they gave to a fetch thread. A cover
@@ -307,12 +300,22 @@ trait Leave: Send + Sync {
 
 impl<P: Paint> Leave for Inner<P> {
     fn leave(&self, job: &Job, id: u64) {
-        let mut jobs = self.jobs.lock();
+        let mut guard = self.jobs.lock();
+        let jobs = &mut *guard;
         let Some(f) = jobs.flights.get_mut(job) else { return };
         f.waiters.retain(|(i, _)| *i != id);
-        if f.waiters.is_empty() && f.state.waiting() {
-            jobs.flights.remove(job);
+        if !f.waiters.is_empty() {
+            return;
         }
+        // A flight waiting for a thread ends with its entry there: asked for again, it is a new one.
+        let queue = match f.state {
+            FlightState::Queued { .. } => &mut jobs.queue,
+            FlightState::ToFetch { .. } => &mut jobs.to_fetch,
+            FlightState::Fetched { .. } => &mut jobs.queue,
+            FlightState::Running | FlightState::Fetching => return,
+        };
+        queue.retain(|j| j != job);
+        jobs.flights.remove(job);
     }
 }
 

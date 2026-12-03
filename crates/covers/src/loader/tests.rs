@@ -1146,3 +1146,30 @@ fn a_kept_cover_does_not_wait_behind_fetches() {
     assert_eq!(got, Ok(Ok(16)));
     drop(asked);
 }
+
+/// A cover dropped while it waits for a fetch thread and asked again is answered: the fetch thread does
+/// not take the new request for the one that left.
+#[test]
+fn a_cover_dropped_while_it_waits_for_a_fetch_and_asked_again_comes() {
+    let server = Server::new(200);
+    server.hold();
+    let loader = Loader::new(Config { fetches: 1, ..config(None, 2) }, CoverNet::over(server.clone()));
+    let rig = &loader.inner.test;
+    // The single fetch thread is held on `busy`; `later` waits behind `again` for it.
+    let _busy = loader.request("http://s/busy", 8, 8, |_| {});
+    server.wait_calls(1);
+    let _later = loader.request("http://s/later", 8, 8, |_| {});
+    rig.until(Point::Handed, 2);
+    rig.hold(Point::Handed);
+    let gone = loader.request(PHOTO, 8, 8, |_| {});
+    rig.until(Point::Handed, 3);
+    drop(gone);
+    // Queued for the worker, which is held on its way back from handing over the one that left.
+    let (tx, rx) = mpsc::channel();
+    let _again = loader.request(PHOTO, 8, 8, move |r| tx.send(r).unwrap());
+    server.release();
+    // The fetch thread has gone past the cover that left once it asks for `later`.
+    server.wait_calls(2);
+    rig.open();
+    assert_eq!(answers(&rx, 1).remove(0).map(|i| i.width), Ok(8));
+}
