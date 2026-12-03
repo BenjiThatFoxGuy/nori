@@ -1038,7 +1038,6 @@ fn a_cover_fetched_as_its_last_worker_leaves_is_decoded() {
     assert_eq!(got, Ok(true), "the cover was never decoded");
 }
 
-/// A worker waiting while one from before a rest still paints rests once that one has left.
 /// The workers rest `idle` after the last cover, not after the first of them waited: one waiting without
 /// the timer takes the cover, and the one on it, its time up, waits again.
 #[test]
@@ -1057,6 +1056,7 @@ fn a_cover_asked_just_before_the_idle_time_keeps_the_workers() {
     assert_eq!(alive.get(), 3);
 }
 
+/// A worker waiting while one from before a rest still paints rests once that one has left.
 #[test]
 fn a_worker_left_alone_after_a_rest_rests() {
     let (alive, rests) = (Arc::new(Count::default()), Arc::new(AtomicUsize::new(0)));
