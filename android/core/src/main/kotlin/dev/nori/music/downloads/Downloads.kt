@@ -283,13 +283,14 @@ class Downloads(
         main.post { if (lazyManager.isInitialized()) manager.setStopReason(null, STOP_PROFILE_AWAY) }
     }
 
-    /** The downloads the profile in use holds run, and any other profile's wait for it. Main thread, where media3 reports. */
+    /**
+     * The downloads the profile open holds run, and any other profile's wait for it, as all do while none is
+     * open ([stopReasons]). Main thread, where media3 reports; media3 applies them after a stop sent before.
+     */
     private fun claim(m: DownloadManager) {
         val h = DownloadsJni.h
-        if (h == 0L) return
-        for (d in m.currentDownloads) {
-            stopReasonFor(d.stopReason, DownloadsJni.named(h, d.request.id) != null)?.let { m.setStopReason(d.request.id, it) }
-        }
+        val holds = if (h == 0L) null else { name: String -> DownloadsJni.named(h, name) != null }
+        for ((name, reason) in stopReasons(m.currentDownloads.map { it.request.id }, holds)) m.setStopReason(name, reason)
     }
 
     /** How many songs download at once (the core's `transfers::DOWNLOADS_AT_ONCE`). */
@@ -330,14 +331,11 @@ class Downloads(
     }
 
     /**
-     * Profile [owner] is gone: its downloads leave media3's queue and their files the download cache, finished
-     * ones too. A download named before 1.3 names no profile and stays.
+     * A removed profile's downloads, saved under [names] (the core's `profile_forget`), leave media3's queue and
+     * their files the download cache, finished ones too.
      */
-    fun forget(owner: String) = io.execute {
-        val names = runCatching {
-            DefaultDownloadIndex(sources.database).getDownloads().use { c -> buildList { while (c.moveToNext()) c.download.request.id.takeIf { downloadOwner(it) == owner }?.let(::add) } }
-        }.getOrElse { Log.w(TAG, "could not read the downloads of a removed profile", it); return@execute }
-        if (names.isEmpty()) return@execute
+    fun forget(names: List<String>) {
+        if (names.isEmpty()) return
         main.post {
             runCatching {
                 DownloadService.start(context, DownloadWorker::class.java)
@@ -1324,11 +1322,10 @@ private val DownloadRequest.key: ItemKey? get() = keyIn(DownloadsJni.h)
 private fun DownloadRequest.keyIn(h: Long): ItemKey? = DownloadsJni.named(h, id)?.let { itemKeysOf(listOf(it)).single() }
 
 /**
- * The stop reason media3 gives a download with [stopReason] now, the profile in use holding it ([claimed]) or
- * not; null when it keeps its own.
+ * The stop reason of each download saved under [names]: none for one the profile open holds ([holds]),
+ * [Downloads.STOP_PROFILE_AWAY] for another profile's, and for every one while no profile is open ([holds]
+ * null), so none fails for want of its profile. Each is said whatever media3's copy of it says: that copy
+ * may not have caught up with a stop sent just before ([Downloads.switching]).
  */
-internal fun stopReasonFor(stopReason: Int, claimed: Boolean): Int? = when {
-    claimed && stopReason == Downloads.STOP_PROFILE_AWAY -> Download.STOP_REASON_NONE
-    !claimed && stopReason == Download.STOP_REASON_NONE -> Downloads.STOP_PROFILE_AWAY
-    else -> null
-}
+internal fun stopReasons(names: List<String>, holds: ((String) -> Boolean)?): List<Pair<String, Int>> =
+    names.map { it to if (holds?.invoke(it) == true) Download.STOP_REASON_NONE else Downloads.STOP_PROFILE_AWAY }
