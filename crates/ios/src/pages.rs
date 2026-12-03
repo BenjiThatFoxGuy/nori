@@ -142,7 +142,8 @@ pub(crate) fn keep_list(token: u64, songs: Vec<Song>, origin: Option<PageOrigin>
 }
 
 /// Keeps `list` under a new handle (its `id` is replaced); the handle. Of its token's lists, the one
-/// before stays too: the app may still show it.
+/// before stays too: the app may still show it. The oldest fall off, except those whose page still reads
+/// more pages: its next page extends its list.
 fn keep(mut list: List) -> u64 {
     let id = LAST_LIST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     list.id = id;
@@ -154,7 +155,8 @@ fn keep(mut list: List) -> u64 {
     }
     lists.push_back(list);
     while lists.len() > KEPT_LISTS {
-        lists.pop_front();
+        let Some(oldest) = lists.iter().position(|l| !crate::paging::reads(l.token)) else { break };
+        lists.remove(oldest);
     }
     id
 }
@@ -2548,6 +2550,20 @@ mod tests {
         assert_eq!(list_song(second, 1).map(|s| s.id).as_deref(), Some("a"));
         keep_list(95, vec![], None);
         assert!(list_songs(first).is_none() && list_songs(second).is_some());
+    }
+
+    /// A list read a page at a time outlasts the lists kept after it: its next page goes on from the rows
+    /// the app shows, not from none.
+    #[test]
+    fn a_paged_list_outlasts_newer_lists() {
+        let _turn = lock(&ABI_IN_USE);
+        forget_lists();
+        crate::paging::first(700, crate::paging::From::Offset(0));
+        let paged = keep_list(700, vec![song("a")], None);
+        let others: Vec<u64> = (0..KEPT_LISTS as u64 + 2).map(|t| keep_list(2000 + t, vec![song("other")], None)).collect();
+        assert_eq!(extend_list(700, &[song("b")]), Some(1), "the next page goes on after the first");
+        assert_eq!(list_songs(paged).map(|(s, _)| s.into_iter().map(|s| s.id).collect::<Vec<_>>()), Some(vec!["a".into(), "b".into()]));
+        assert!(list_songs(others[0]).is_none(), "the others still fall off");
     }
 
     #[test]
