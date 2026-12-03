@@ -1228,6 +1228,30 @@ mod tests {
         assert_eq!(db::kv_get(&db::open(&path, "a1").unwrap(), "queue").unwrap(), None, "the profile alone keeps no queue of them");
     }
 
+    /// A local profile's favorites, which 1.2.1 kept in its index alone, are kept apart as a 1.2.1 merged
+    /// profile becomes a group: the next scan, which makes the index again, keeps them.
+    #[test]
+    fn a_merged_profile_of_1_2_1_keeps_the_local_favorites() {
+        let dir = nori_testdir::TempDir::new("merged-1.2.1-seals");
+        let path = dir.join("nori.db").display().to_string();
+        {
+            let c = db::open(&path, "l").unwrap();
+            c.execute_batch(
+                "DROP TABLE local_sealed;
+                 INSERT INTO local_files(server, path, size, modified, added) VALUES('l', '/m/a.flac', 1, 1, 1);
+                 INSERT INTO items(server, kind, id, title, starred) VALUES('l', 2, 'local-1', 'A', 1), ('l', 0, 'local-ar-1', 'Ann', 1);",
+            )
+            .unwrap();
+            for (k, v) in stored_in(include_str!("../testdata/stored_1.2.1.txt"), true) {
+                c.execute("INSERT INTO settings(key, value) VALUES(?1, ?2)", params![k, to_json(&v)]).unwrap();
+            }
+        }
+        SettingsStore::open(&path, Writer::default()).unwrap();
+        let c = db::open(&path, "l").unwrap();
+        let sealed: Vec<String> = c.prepare("SELECT id FROM local_sealed WHERE server='l' ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(sealed, ["local-1", "local-ar-1"]);
+    }
+
     /// 0.6.2's defaults with `changes`.
     fn old(changes: &[(&str, PrefValue)]) -> HashMap<String, PrefValue> {
         let mut raw = stored_062(false);
