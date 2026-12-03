@@ -1891,10 +1891,10 @@ fn page_origin(kind: i32, id: &str) -> Option<PageOrigin> {
 
 /// A headed page's Play and Shuffle as they stand (`pages::hero_buttons`), packed as
 /// `HeroButtons::pack` says: while the queue playing was started from this page, Play pauses and
-/// resumes it and Shuffle turns its shuffle off or on. `playing` and `buffering` are what the app shows.
-fn hero(origin: Option<&PageOrigin>, page: &PageOrigin, shuffled: bool, playing: bool, buffering: bool) -> i32 {
+/// resumes it; Shuffle always starts it shuffled anew. `playing` and `buffering` are what the app shows.
+fn hero(origin: Option<&PageOrigin>, page: &PageOrigin, playing: bool, buffering: bool) -> i32 {
     let here = origin == Some(page);
-    nori_core::pages::hero_buttons(here, shuffled, playing, buffering, true, true).pack()
+    nori_core::pages::hero_buttons(here, playing, buffering, true, true).pack()
 }
 
 /// [`hero`] for page `kind` `id` against the queue now. 0 for a page without those buttons.
@@ -1905,10 +1905,7 @@ fn hero(origin: Option<&PageOrigin>, page: &PageOrigin, shuffled: bool, playing:
 pub unsafe extern "C" fn nori_ios_hero(kind: i32, id: *const c_char, playing: i32, buffering: i32) -> i32 {
     nori_core::door::door(|| {
         let Some(page) = page_origin(kind, &c_text(id)) else { return 0 };
-        with_session(|s| {
-            let shuffled = s.core.session.playlist(|p| p.lit());
-            hero(s.core.session.origin().as_ref(), &page, shuffled, playing != 0, buffering != 0)
-        })
+        with_session(|s| hero(s.core.session.origin().as_ref(), &page, playing != 0, buffering != 0))
         .unwrap_or(0)
     })
 }
@@ -2491,17 +2488,17 @@ mod tests {
         let other = PageOrigin::new(OriginKind::Album, "a2");
         let pausing = |bits: i32| bits & 4 != 0;
         let play_press = |bits: i32| (bits >> 6) & 3;
-        let here = hero(Some(&album), &album, false, true, false);
+        let here = hero(Some(&album), &album, true, false);
         assert!(pausing(here));
         assert_eq!(play_press(here), nori_core::pages::HeroPress::Toggle as i32);
-        let away = hero(Some(&other), &album, false, true, false);
+        let away = hero(Some(&other), &album, true, false);
         assert!(!pausing(away), "another page's queue playing");
         assert_eq!(play_press(away), nori_core::pages::HeroPress::Start as i32);
-        assert!(!pausing(hero(Some(&album), &album, false, false, false)), "paused: Play again");
-        assert!(pausing(hero(Some(&album), &album, false, false, true)), "waiting for bytes still pauses");
+        assert!(!pausing(hero(Some(&album), &album, false, false)), "paused: Play again");
+        assert!(pausing(hero(Some(&album), &album, false, true)), "waiting for bytes still pauses");
         let downloaded = page_origin(PAGE_DOWNLOADED_ALBUM, "a").unwrap();
-        assert!(pausing(hero(Some(&downloaded), &downloaded, false, true, false)));
-        assert!(!pausing(hero(Some(&album), &downloaded, false, true, false)));
+        assert!(pausing(hero(Some(&downloaded), &downloaded, true, false)));
+        assert!(!pausing(hero(Some(&album), &downloaded, true, false)));
         assert_eq!(page_origin(PAGE_GENRE, "g"), Some(PageOrigin::new(OriginKind::Genre, "g")));
         assert_eq!(page_origin(PAGE_HISTORY, ""), None);
     }
