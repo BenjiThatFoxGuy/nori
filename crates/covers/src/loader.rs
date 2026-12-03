@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use nori_core::covers::is_provider_cover;
 use nori_core::covers::CoverNet;
 use nori_core::transport::{FailureKind, Transport, TransportError};
-use parking_lot::{Mutex, MutexGuard};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 
 /// What idle workers wait on; in tests, the rig's ([`tests::WorkSignal`]).
 #[cfg(not(test))]
@@ -248,11 +248,14 @@ struct Jobs<P> {
     /// Flights to fetch, newest last, and the fetch threads running.
     to_fetch: Vec<Job>,
     fetchers: usize,
+    /// Fetched files waiting for a worker; a fetch thread takes no other cover while there are as many as
+    /// workers.
+    fetched: usize,
 }
 
 impl<P> Default for Jobs<P> {
     fn default() -> Jobs<P> {
-        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, taken: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0 }
+        Jobs { flights: HashMap::new(), queue: Vec::new(), workers: 0, idle: 0, returning: 0, taken: 0, generation: 0, current: 0, pool: Pool::Shown, next_id: 0, to_fetch: Vec::new(), fetchers: 0, fetched: 0 }
     }
 }
 
@@ -279,6 +282,8 @@ struct Inner<P: Paint> {
     failures: Mutex<HashMap<Key, (Instant, Error)>>,
     jobs: Mutex<Jobs<P::Picture>>,
     work: WorkSignal,
+    /// Fetch threads wait on it while the fetched files fill the workers' room ([`Jobs::fetched`]).
+    room: Condvar,
     workers: usize,
     fetches: usize,
     paint: P,
@@ -311,7 +316,11 @@ impl<P: Paint> Leave for Inner<P> {
         let queue = match f.state {
             FlightState::Queued { .. } => &mut jobs.queue,
             FlightState::ToFetch { .. } => &mut jobs.to_fetch,
-            FlightState::Fetched { .. } => &mut jobs.queue,
+            FlightState::Fetched { .. } => {
+                jobs.fetched -= 1;
+                self.room.notify_one();
+                &mut jobs.queue
+            }
             FlightState::Running | FlightState::Fetching => return,
         };
         queue.retain(|j| j != job);
@@ -384,6 +393,7 @@ impl<P: Paint> Loader<P> {
             failures: Mutex::new(HashMap::new()),
             jobs: Mutex::new(Jobs::default()),
             work: WorkSignal::new(),
+            room: Condvar::new(),
             workers: config.workers.max(1),
             fetches: config.fetches.max(1),
             paint,
@@ -571,6 +581,7 @@ impl<P: Paint> Drop for Loader<P> {
             std::mem::take(&mut jobs.flights)
         };
         self.inner.work.notify_all();
+        self.inner.room.notify_all();
         for (_, f) in flights {
             for (_, done) in f.waiters {
                 done(Err(Error::Closed));
@@ -760,7 +771,11 @@ impl<P: Paint> Inner<P> {
                         if let Some(f) = jobs.flights.get_mut(&job) {
                             match std::mem::replace(&mut f.state, FlightState::Running) {
                                 FlightState::Queued { url } => break (job, Work::Look(url)),
-                                FlightState::Fetched { bytes } => break (job, Work::Decode(bytes)),
+                                FlightState::Fetched { bytes } => {
+                                    jobs.fetched -= 1;
+                                    self.room.notify_one();
+                                    break (job, Work::Decode(bytes));
+                                }
                                 other => f.state = other,
                             }
                         }
@@ -883,6 +898,12 @@ impl<P: Paint> Inner<P> {
                     if jobs.pool == Pool::Closed {
                         break None;
                     }
+                    if jobs.fetched >= self.workers && !jobs.to_fetch.is_empty() {
+                        #[cfg(test)]
+                        self.test.at(tests::Point::Full);
+                        self.room.wait(&mut jobs);
+                        continue;
+                    }
                     let Some(job) = jobs.to_fetch.pop() else { break None };
                     if let Some(f) = jobs.flights.get_mut(&job) {
                         if let FlightState::ToFetch { url } = std::mem::replace(&mut f.state, FlightState::Fetching) {
@@ -911,6 +932,7 @@ impl<P: Paint> Inner<P> {
                 }
                 (_, Ok(bytes)) => {
                     f.state = FlightState::Fetched { bytes };
+                    jobs.fetched += 1;
                     self.enqueue(&mut jobs, job, true);
                     drop(jobs);
                     #[cfg(test)]
