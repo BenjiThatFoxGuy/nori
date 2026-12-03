@@ -88,7 +88,7 @@ pub fn claim(data: &Path, server: Option<&GivenServer>) -> io::Result<Claim> {
 /// As [`claim`], a launch waiting `answer` for each answer and `end` for an app that did not show its
 /// window to let the directory go; holding the directory, it gives each later launch `answer` to ask.
 fn claim_waiting(data: &Path, server: Option<&GivenServer>, answer: Duration, end: Duration) -> io::Result<Claim> {
-    let port = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(data.join(PORT))?;
+    let port = port_file(data)?;
     port.lock()?;
     // Unlocked when this returns, however it returns.
     let mut port = Locked(port);
@@ -111,10 +111,22 @@ fn claim_waiting(data: &Path, server: Option<&GivenServer>, answer: Duration, en
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let (ask, proof) = (token(), token());
+    #[cfg(unix)]
+    port.0.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     port.0.set_len(0)?;
     port.0.rewind()?;
     write!(port.0, "{} {} {ask} {proof}", listener.local_addr()?.port(), std::process::id())?;
     Ok(Claim::Held(Held { listener, ask, proof, wait: answer, asking: Arc::default(), _lock: lock }))
+}
+
+/// The port file of `data`. Its tokens let whoever reads them open a server in the app: on Unix only this
+/// user may read it; on Windows it takes the folder's access list, which in %LOCALAPPDATA% is the user's.
+fn port_file(data: &Path) -> io::Result<File> {
+    let mut open = OpenOptions::new();
+    open.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(data.join(PORT))
 }
 
 /// What the holder of a directory answered an ask.
@@ -454,6 +466,23 @@ mod tests {
 
     fn given() -> GivenServer {
         GivenServer { url: "https://music.example/a b".into(), user: "ann".into(), password: "pw with spaces".into() }
+    }
+
+    /// Only its user reads the port file's tokens, a wider one left from before too.
+    #[cfg(unix)]
+    #[test]
+    fn only_its_user_reads_the_port_file() {
+        use std::os::unix::fs::PermissionsExt;
+        for wider in [None, Some(0o644)] {
+            let data = nori_testdir::TempDir::new("instance");
+            if let Some(mode) = wider {
+                std::fs::write(data.join(PORT), "").unwrap();
+                std::fs::set_permissions(data.join(PORT), std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let _held = held(&data);
+            let mode = std::fs::metadata(data.join(PORT)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{wider:?}");
+        }
     }
 
     /// A later launch naming a server on its command line hands it to the running app, as a first
