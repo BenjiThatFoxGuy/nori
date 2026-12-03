@@ -3736,6 +3736,32 @@ fn pages_are_read_again_once_the_index_fills() {
     assert!(a.cmds.iter().any(|c| matches!(c, Cmd::Load(Req::Albums { .. }))), "{:?}", a.cmds);
 }
 
+/// The list open when the index fills is read again in place: what it shows, its cursor and its `/`
+/// filter stay until the newer answer replaces the rows.
+#[test]
+fn the_open_list_keeps_its_place_when_the_index_fills() {
+    let mut a = app();
+    a.go(View::Artists);
+    let artist = |id: &str, name: &str| Artist { id: id.into(), name: name.into(), ..Default::default() };
+    let artists = vec![artist("1", "Alpha Waves"), artist("2", "Kestrel"), artist("3", "Wave Rider"), artist("4", "Waveform")];
+    a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(artists.clone()))));
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "wave");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Down);
+    let at = a.library.artists_sel.at;
+    a.cmds.clear();
+    a.handle(Msg::Indexed("Offline index: 4 songs, 2 albums, 4 artists".into()));
+    assert!(a.cmds.contains(&Cmd::Load(Req::Artists)), "read again: {:?}", a.cmds);
+    let s = draw(&mut a, 120, 36);
+    assert!(s.contains("Wave Rider") && !s.contains("Kestrel"), "still shown, filtered:\n{s}");
+    assert_eq!((a.library.artists_filter.text.as_str(), a.library.artists_sel.at), ("wave", at));
+    a.handle(Msg::Data(Req::Artists, Ok(Data::Artists(artists))));
+    let s = draw(&mut a, 120, 36);
+    assert!(s.contains("Waveform") && !s.contains("Kestrel"), "{s}");
+    assert_eq!((a.library.artists_filter.text.as_str(), a.library.artists_sel.at), ("wave", at), "the answer keeps the place");
+}
+
 /// An API key takes the place of the user and password: their lines go while one is typed.
 #[test]
 fn an_api_key_stands_in_for_the_user_and_password() {

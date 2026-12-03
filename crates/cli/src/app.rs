@@ -2182,7 +2182,7 @@ impl App {
                     self.home.asked = true;
                     (self.home.rows, self.home.mixes) = (Vec::new(), Vec::new());
                     self.home.sel = Sel::default();
-                    self.cmds.push(Cmd::Load(Req::Home));
+                    self.read_list(view);
                 }
                 // Each time Home comes into sight, the queue another device left.
                 self.cmds.push(Cmd::LookForOffer);
@@ -2191,26 +2191,16 @@ impl App {
                 l.albums = Load::Loading;
                 // The order it was left in (`album_sort_saved`).
                 l.album_sort = nori_core::browse::album_sort_saved(self.prefs.list_prefs.clone());
-                l.album_pages.reset();
-                let filter = l.albums_filter.clone();
-                self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, filter: filter.clone(), offset })));
-                if self.rules.indexed && l.albums_facets.is_none() {
-                    self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: true }));
-                }
+                self.read_list(view);
             }
             View::Artists if matches!(l.artists, Load::Idle) => {
                 l.artists = Load::Loading;
-                self.cmds.push(Cmd::Load(Req::Artists));
+                self.read_list(view);
             }
             View::Songs if matches!(l.songs, Load::Idle) => {
                 l.songs = Load::Loading;
                 l.song_sort = nori_core::browse::song_sort_saved(self.prefs.list_prefs.clone());
-                l.song_pages.reset();
-                let filter = l.songs_filter.clone();
-                self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
-                if self.rules.indexed && l.songs_facets.is_none() {
-                    self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: false }));
-                }
+                self.read_list(view);
             }
             View::History if matches!(l.history, Load::Idle) => {
                 l.history = Load::Loading;
@@ -2219,15 +2209,15 @@ impl App {
             }
             View::Playlists if matches!(l.playlists, Load::Idle) => {
                 l.playlists = Load::Loading;
-                self.cmds.push(Cmd::Load(Req::Playlists));
+                self.read_list(view);
             }
             View::Genres if matches!(l.genres, Load::Idle) => {
                 l.genres = Load::Loading;
-                self.cmds.push(Cmd::Load(Req::Genres));
+                self.read_list(view);
             }
             View::Favorites if matches!(l.favorites, Load::Idle) => {
                 l.favorites = Load::Loading;
-                self.cmds.push(Cmd::Load(Req::Favorites));
+                self.read_list(view);
             }
             View::Downloads => self.cmds.push(Cmd::Load(Req::Downloads)),
             View::Stats => {
@@ -2252,6 +2242,36 @@ impl App {
                 self.support.opened(self.prefs.support.paid.len());
                 self.cmds.push(Cmd::SupportRefresh);
             }
+            _ => {}
+        }
+    }
+
+    /// Asks for Home or a library list in its order and filter, from its first page; what it shows stays
+    /// until the answer replaces it.
+    fn read_list(&mut self, view: View) {
+        let l = &mut self.library;
+        match view {
+            View::Home => self.cmds.push(Cmd::Load(Req::Home)),
+            View::Albums => {
+                l.album_pages.reset();
+                let filter = l.albums_filter.clone();
+                self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort: l.album_sort, favorites: l.albums_favorites, filter: filter.clone(), offset })));
+                if self.rules.indexed && l.albums_facets.is_none() {
+                    self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: true }));
+                }
+            }
+            View::Artists => self.cmds.push(Cmd::Load(Req::Artists)),
+            View::Songs => {
+                l.song_pages.reset();
+                let filter = l.songs_filter.clone();
+                self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
+                if self.rules.indexed && l.songs_facets.is_none() {
+                    self.cmds.push(Cmd::Load(Req::LibraryFacets { albums: false }));
+                }
+            }
+            View::Playlists => self.cmds.push(Cmd::Load(Req::Playlists)),
+            View::Genres => self.cmds.push(Cmd::Load(Req::Genres)),
+            View::Favorites => self.cmds.push(Cmd::Load(Req::Favorites)),
             _ => {}
         }
     }
@@ -4362,13 +4382,32 @@ impl App {
     /// The pages read from the offline index, read again now it is filled: those read before a library of
     /// files was first scanned had nothing to show.
     fn index_filled(&mut self) {
-        self.home.asked = false;
+        // The list open is read again in place, keeping its cursor and filter; the others when next shown.
+        let open = (self.pages.is_empty() && !self.full).then_some(self.view);
+        let shown = |view| open == Some(view);
+        self.home.asked = shown(View::Home);
         let l = &mut self.library;
-        (l.albums, l.artists, l.songs, l.playlists, l.genres, l.favorites) = (Load::Idle, Load::Idle, Load::Idle, Load::Idle, Load::Idle, Load::Idle);
+        if !shown(View::Albums) {
+            l.albums = Load::Idle;
+        }
+        if !shown(View::Artists) {
+            l.artists = Load::Idle;
+        }
+        if !shown(View::Songs) {
+            l.songs = Load::Idle;
+        }
+        if !shown(View::Playlists) {
+            l.playlists = Load::Idle;
+        }
+        if !shown(View::Genres) {
+            l.genres = Load::Idle;
+        }
+        if !shown(View::Favorites) {
+            l.favorites = Load::Idle;
+        }
         (l.albums_facets, l.songs_facets) = (None, None);
-        let reads_index = matches!(self.view, View::Home | View::Albums | View::Artists | View::Songs | View::Playlists | View::Genres | View::Favorites);
-        if reads_index && self.pages.is_empty() && !self.full {
-            self.go(self.view);
+        if let Some(view) = open {
+            self.read_list(view);
         }
     }
 
