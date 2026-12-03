@@ -111,7 +111,7 @@ impl Core {
     /// profile names now, whatever it opened with: one removed since, or taken out of the group, is
     /// neither read nor written again, though the group stays open. Before the settings are open nothing
     /// is saved to say otherwise.
-    fn still_has(&self, id: &str) -> bool {
+    pub(crate) fn still_has(&self, id: &str) -> bool {
         if !self.is_group() {
             return true;
         }
@@ -1381,6 +1381,23 @@ mod tests {
             let list = crate::settings::servers_removed(crate::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, "b".into());
             crate::settings::StoredPrefs { servers: list.servers, ..p.clone() }
         }).expect("removed");
+    }
+
+    /// A queue saved with a member's songs restores without them once that member is removed: the place
+    /// goes to the next song kept in play order, from its start; the order and the marks follow.
+    #[test]
+    fn a_saved_queue_restores_without_a_member_removed() {
+        let (_dir, g, _a, _b) = saved_group();
+        b_removed(&g);
+        let song = |source: &str, id: &str| crate::Song { id: id.into(), source: Some(source.into()), ..Default::default() };
+        let songs = vec![song("a", "1"), song("b", "1"), song("a", "2"), song("b", "2")];
+        for (order, index, kept_order) in [(None, 1, None), (Some(vec![1, 3, 0, 2]), 0, Some(vec![0, 1]))] {
+            g.core.save_queue(crate::PlayQueue { songs: songs.clone(), index: 1, position_ms: 5000, order, queued: vec![2, 3], ..Default::default() }).unwrap();
+            let q = g.core.load_queue().unwrap();
+            let keys: Vec<ItemKey> = q.songs.iter().map(crate::Keyed::key).collect();
+            assert_eq!(keys, [ItemKey { source: Some("a".into()), id: "1".into() }, ItemKey { source: Some("a".into()), id: "2".into() }]);
+            assert_eq!((q.index, q.position_ms, q.order, q.queued), (index, 0, kept_order, vec![1]));
+        }
     }
 
     /// A list of albums read a page at a time goes on without a member removed between its pages: it
