@@ -642,6 +642,12 @@ impl Settings {
         Ok(())
     }
 
+    /// The directory of the app database, which holds the app's other files (its client certificates);
+    /// None before the settings are open, or with the database in memory.
+    pub fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.kept.read().as_ref().and_then(|k| std::path::Path::new(&k.asked).parent().map(std::path::Path::to_path_buf))
+    }
+
     /// A copy of the settings as the user set them, which the settings screens show and edits start
     /// from; None before they are open. What nori does reads [`Settings::effective`].
     pub fn current(&self) -> Option<StoredPrefs> {
