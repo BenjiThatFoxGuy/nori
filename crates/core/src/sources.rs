@@ -69,9 +69,10 @@ impl Core {
         Ok(())
     }
 
-    /// Whether this is a group's core, which holds no music of its own: every item is a member's.
+    /// Whether this is a group's core, which holds no music of its own: every item is a member's. A LAN
+    /// jam guest of a group's host is none: what it plays is its host's.
     pub(crate) fn is_group(&self) -> bool {
-        self.kind() == crate::settings::ServerKind::Group
+        self.kind() == crate::settings::ServerKind::Group && self.lan_jam.read().is_none()
     }
 
     /// What the profile's own source holds.
@@ -919,7 +920,7 @@ impl ResolveStream for Resolvers {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ItemKey;
     use crate::client::tests::{block, client, Fake};
@@ -1384,7 +1385,7 @@ mod tests {
     }
 
     /// A group in use, saved with its members: two accounts, `a` and `b`, each on a wire of its own.
-    fn saved_group() -> (nori_testdir::TempDir, Arc<Client>, Arc<Fake>, Arc<Fake>) {
+    pub(crate) fn saved_group() -> (nori_testdir::TempDir, Arc<Client>, Arc<Fake>, Arc<Fake>) {
         let dir = nori_testdir::TempDir::new("sources-saved-group");
         let db = dir.join("nori.db").display().to_string();
         let (g, _) = client(NetProfile::default());
