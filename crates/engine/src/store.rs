@@ -166,12 +166,16 @@ pub struct Store {
 impl Store {
     /// Opens the store in `dir` (created if needed), the stream cache limited to `limit` bytes.
     pub fn open(dir: impl Into<PathBuf>, limit: u64) -> io::Result<Arc<Store>> {
-        Store::open_within(dir, limit, Arc::default())
+        Store::opened(dir.into(), limit, Arc::default())
     }
 
     /// [`Store::open`], its fetching ahead among `fetching`'s, on whose clock its requests stall.
+    #[cfg(feature = "testing")]
     pub fn open_within(dir: impl Into<PathBuf>, limit: u64, fetching: Arc<crate::source::Fetching>) -> io::Result<Arc<Store>> {
-        let dir = dir.into();
+        Store::opened(dir.into(), limit, fetching)
+    }
+
+    fn opened(dir: PathBuf, limit: u64, fetching: Arc<crate::source::Fetching>) -> io::Result<Arc<Store>> {
         fs::create_dir_all(dir.join(STREAM))?;
         // Partial entries from an earlier run are stale.
         if let Ok(entries) = fs::read_dir(dir.join(STREAM)) {

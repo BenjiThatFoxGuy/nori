@@ -93,6 +93,7 @@ impl std::fmt::Display for OpenError {
 // ---- requests called off ----
 
 /// Time limits of a song's fetch ([`crate::Clock::waits`]), on its [`Fetching`]'s clock but for a reader's.
+/// A read's limit is set only here: outside, a `Waits` is [`Waits::default`] or a test clock's (`testing`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Waits {
     /// A request with no answer, or no next byte, for this long is called off ([`OpenError::TimedOut`]).
@@ -102,7 +103,7 @@ pub struct Waits {
     pub retry_ms: u64,
     /// A read waiting this long of real time for bytes fails; None: it waits until they come or the song
     /// fails (a test's clock, which cannot see real time).
-    pub read_ms: Option<u64>,
+    pub(crate) read_ms: Option<u64>,
 }
 
 impl Default for Waits {
