@@ -221,7 +221,7 @@ class Nori private constructor(private val context: Context) {
     }
 
     val library = Library(::core, ::client, { coreNow }, { clientNow }) { downloads.kept(it) }
-    val downloads = Downloads(context, ::core, ::client, { coreNow }, { analyses }, lazySources, settings)
+    val downloads = Downloads(context, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
     val dac = BitPerfect(context)
     private val pluginScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     val outputs = Outputs(context, settings.core, { name, connected -> pluginScope.launch { logged("plugins: output $name") { plugins.device(name, connected) } } }) { plugins.hears(dev.nori.music.ffi.plugins.Hook.DEVICE_CONNECTED) }

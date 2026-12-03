@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
-import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.os.Handler
@@ -130,6 +129,8 @@ class Downloads(
     private val analyses: () -> Long,
     lazySources: Lazy<MediaSources>,
     private val settings: Settings,
+    /** The process's watch on the default network ([dev.nori.music.net.Http.watch]). */
+    private val watch: () -> dev.nori.music.net.NetworkWatch<Network, android.net.NetworkCapabilities>,
 ) {
     private val core get() = coreOf()
     /** Follows the core's processing marks ([watchMarks]). */
@@ -161,24 +162,47 @@ class Downloads(
      * home network with only the music server never is. A download needs only the server, as streaming
      * does: the requirement stands only while there is no network at all, so media3 still waits then (its
      * service staying, its notification saying so) and starts on any network. The default network is the
-     * one requests go through; registering reports the one already up at once.
+     * one requests go through; following it reports the one already up at once.
      */
-    private fun waitOnlyWithoutNetwork(manager: DownloadManager) {
+    private val network = object : dev.nori.music.net.NetworkWatch.Follower<Network, android.net.NetworkCapabilities> {
         var current: Network? = null
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
+
+        override fun available(network: Network) {
+            main.post {
+                if (following != true) return@post
                 current = network
                 manager.requirements = Requirements(0)
             }
+        }
 
-            override fun onLost(network: Network) {
-                if (network != current) return
+        override fun lost(network: Network) {
+            main.post {
+                if (following != true || network != current) return@post
                 current = null
                 manager.requirements = Requirements(Requirements.NETWORK)
             }
         }
-        runCatching { context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb, main) }
-            .onFailure { Log.w(TAG, "downloads wait for a validated network: could not watch the network", it) }
+    }
+
+    /** Whether [network] follows the network now; null until the manager first says what it holds. Main thread. */
+    private var following: Boolean? = null
+
+    /**
+     * The network is followed only while a download waits or runs. Otherwise nothing waits for it, and the
+     * requirement is left off, so media3 holds no watch of its own either. Main thread.
+     */
+    private fun followWhileBusy(m: DownloadManager) {
+        val busy = m.currentDownloads.any { it.state == Download.STATE_QUEUED || it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_RESTARTING }
+        if (busy == following) return
+        following = busy
+        if (busy) {
+            m.requirements = Requirements(Requirements.NETWORK)
+            watch().follow(network)
+        } else {
+            watch().leave(network)
+            network.current = null
+            m.requirements = Requirements(0)
+        }
     }
 
     val manager: DownloadManager by lazy {
@@ -203,21 +227,23 @@ class Downloads(
             // The queue runs in the order songs were asked for, this many at a time; a failure or a
             // cancel frees its slot for the next in line. DownloadWorker keeps it in step with the setting.
             maxParallelDownloads = parallel()
-            waitOnlyWithoutNetwork(this)
             addListener(object : DownloadManager.Listener {
                 // The queue as media3 restored it from its index: the downloads a force stop interrupted
                 // start again from where their bytes end, and the batch counts them from here.
                 override fun onInitialized(m: DownloadManager) {
                     for (d in m.currentDownloads) follow(d, d.request.key ?: continue)
+                    followWhileBusy(m)
                 }
 
                 override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
+                    followWhileBusy(m)
                     val id = d.request.key ?: return
                     follow(d, id, e?.let(::downloadFailure))
                     if (d.state == Download.STATE_COMPLETED) settle(id, true)
                 }
 
                 override fun onDownloadRemoved(m: DownloadManager, d: Download) {
+                    followWhileBusy(m)
                     val id = d.request.key ?: return
                     val flags = DownloadsJni.removed(DownloadsJni.h, id.source, id.id)
                     progress.remove(id)

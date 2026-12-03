@@ -197,21 +197,24 @@ class PlaybackService : MediaLibraryService() {
     private val sleepAlarm = AlarmManager.OnAlarmListener { if (nori.session.sleepDue(SystemClock.elapsedRealtime())) player.pause() }
     /**
      * The network turning unmetered, for the AutoEQ list, and coming back, for the remote's relay poll and a
-     * refill that failed meanwhile. One registration for the service's life; a change that leaves the
-     * answer as it was is not passed on.
+     * refill that failed meanwhile. The service follows the process's watch for its life; a change that
+     * leaves the answer as it was is not passed on.
      */
-    private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
     private var metered: Boolean? = null
-    private val network = object : android.net.ConnectivityManager.NetworkCallback() {
-        override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) =
-            meteredNow(!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+    private val network = object : dev.nori.music.net.NetworkWatch.Follower<android.net.Network, android.net.NetworkCapabilities> {
+        override fun capabilities(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+            val now = !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            main.post { meteredNow(now) }
+        }
 
-        override fun onAvailable(network: android.net.Network) = networkBack()
+        override fun available(network: android.net.Network) {
+            main.post(::networkBack)
+        }
 
         // A process started in the background (a fresh install, a headset's play) is kept off the network
         // until Android lets it on: its requests fail meanwhile.
-        override fun onBlockedStatusChanged(network: android.net.Network, blocked: Boolean) {
-            if (!blocked) networkBack()
+        override fun unblocked(network: android.net.Network) {
+            main.post(::networkBack)
         }
     }
     private fun networkBack() {
@@ -236,7 +239,7 @@ class PlaybackService : MediaLibraryService() {
         nori = Nori.get(this)
         scrobbler = Scrobbler(nori, scope)
         meteredNow(nori.http.metered)
-        runCatching { connectivity.registerDefaultNetworkCallback(network, main) }
+        nori.http.watch.follow(network)
         player = EnginePlayer(this, nori).also { rustPlayer = it; it.onRemoteStateChanged = ::remoteState }
         observer?.service(true)
         // A song that has become whole on the device is measured then, whoever fetched it (see AutoMixPrefetch).
@@ -432,7 +435,7 @@ class PlaybackService : MediaLibraryService() {
         keepQueue(dev.nori.music.ffi.queue.QueueMoment.CLOSING)
         getSystemService(AlarmManager::class.java).cancel(sleepAlarm)
         main.removeCallbacks(measure)
-        runCatching { connectivity.unregisterNetworkCallback(network) }
+        nori.http.watch.leave(network)
         analyser.release()
         offlineBridge?.abandon()
         offlineBridge = null
