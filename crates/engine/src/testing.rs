@@ -319,12 +319,15 @@ impl Virtual {
 
     /// Advances to `ns`, waking the engine if its timer ran out.
     pub fn move_to(&self, ns: i64) {
-        let mut s = self.0.s.lock();
+        self.advance(&mut self.0.s.lock(), ns);
+    }
+
+    fn advance(&self, s: &mut State, ns: i64) {
         s.now_ns = s.now_ns.max(ns);
         self.0.cv.notify_all();
         if s.deadline_ns.is_some_and(|d| d <= s.now_ns) {
             s.deadline_ns = None;
-            self.poke(&mut s);
+            self.poke(s);
         }
     }
 
@@ -453,8 +456,30 @@ impl<D: Device> Stepper<D> {
 /// The test is over: servers still waiting for its clock or hanging run on, so their threads end.
 impl<D: Device> Drop for Stepper<D> {
     fn drop(&mut self) {
-        self.clock.0.s.lock().over = true;
-        self.clock.move_to(i64::MAX);
+        // Under one lock: a server holding until a time finds it reached whenever it finds the test over.
+        let mut s = self.clock.0.s.lock();
+        s.over = true;
+        self.clock.advance(&mut s, i64::MAX);
+    }
+}
+
+/// A clock that never moves, for fetches a test starts without an engine: no request stalls and no read
+/// gives up however slowly the machine runs, so only the test ends either; a seek is far by its bytes
+/// alone, no arrival rate being measured; a retry rests in real time, cut short when its song is let go.
+#[derive(Clone, Copy)]
+pub struct Still;
+
+impl Clock for Still {
+    fn now_ms(&self) -> i64 {
+        0
+    }
+
+    fn sleep(&self, _: Option<u64>) {
+        unreachable!("no engine runs on a still clock")
+    }
+
+    fn waits(&self) -> crate::Waits {
+        crate::Waits { read_ms: None, ..crate::Waits::default() }
     }
 }
 

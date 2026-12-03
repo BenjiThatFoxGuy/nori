@@ -1397,8 +1397,10 @@ fn new_queue_at_same_index_says_song() {
         rig.queue.lock().set(vec![ItemKey::own("b"), ItemKey::own("c")], Some(0), false, 0);
         rig.engine.queue_changed();
         let jump = rig.engine.go_to(0, 0);
-        let said = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { index: 0, id, jumps, .. } if id.id == "b" && *jumps >= jump));
-        assert!(rig.wait_for(5, said), "paused {paused}: {:?}", &rig.events.lock()[from..]);
+        // The song may be said in a turn of its own, before the jump is taken; the jump then lands on it.
+        let said = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { index: 0, id, .. } if id.id == "b"));
+        let landed = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Position { index: 0, jumps, .. } if *jumps >= jump));
+        assert!(rig.wait_for(5, |r| said(r) && landed(r)), "paused {paused}: {:?}", &rig.events.lock()[from..]);
         assert_eq!(rig.engine.status().id.map(|k| k.id).as_deref(), Some("b"), "paused {paused}");
         rig.engine.play();
         rig.run(2_000);

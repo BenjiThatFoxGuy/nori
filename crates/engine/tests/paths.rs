@@ -1344,13 +1344,37 @@ fn offload_opus_in_ogg_pages() {
     rig.engine.stop();
 }
 
-/// An MP4's track length in frames, priming and padding included: its `mdhd` duration.
-fn track_frames(m4a: &[u8]) -> u64 {
-    let at = m4a.windows(4).position(|w| w == b"mdhd").expect("an mdhd box") + 4;
-    match m4a[at] {
-        0 => u32::from_be_bytes(m4a[at + 16..at + 20].try_into().unwrap()) as u64,
-        _ => u64::from_be_bytes(m4a[at + 24..at + 32].try_into().unwrap()),
+/// An MP4's track length in frames of `rate`, priming and padding included: its `mdhd` duration.
+fn track_frames(m4a: &[u8], rate: u64) -> u64 {
+    let mdhd = mp4_box(m4a, &[b"moov", b"trak", b"mdia", b"mdhd"]);
+    let be = |at: usize, n: usize| mdhd[at..at + n].iter().fold(0u64, |v, &b| v << 8 | b as u64);
+    let (timescale, duration) = match mdhd[0] {
+        0 => (be(12, 4), be(16, 4)),
+        _ => (be(20, 4), be(24, 8)),
+    };
+    duration * rate / timescale
+}
+
+/// The body of the box at `path` in `mp4`, each name one level further in; the first of that name.
+fn mp4_box<'a>(mut mp4: &'a [u8], path: &[&[u8; 4]]) -> &'a [u8] {
+    for name in path {
+        loop {
+            assert!(mp4.len() >= 8, "a {} box", String::from_utf8_lossy(&name[..]));
+            let size = u32::from_be_bytes(mp4[..4].try_into().unwrap()) as usize;
+            let (head, size) = match size {
+                0 => (8, mp4.len()),
+                1 => (16, u64::from_be_bytes(mp4[8..16].try_into().unwrap()) as usize),
+                n => (8, n),
+            };
+            let (this, rest) = mp4.split_at(size);
+            if this[4..8] == name[..] {
+                mp4 = &this[head..];
+                break;
+            }
+            mp4 = rest;
+        }
     }
+    mp4
 }
 
 #[test]
@@ -1368,7 +1392,7 @@ fn offload_mp4_edit_list() {
     let Some(Call::DelayPadding(delay, padding)) = calls.iter().find(|c| matches!(c, Call::DelayPadding(..))) else { panic!("{calls:?}") };
     // ffmpeg primes 1024 frames (the edit's start); the padding is what the track holds past the edit's
     // end, as media3 reads it: none where ffmpeg trims the last block, the rest of that block where not.
-    assert_eq!((*delay, *padding), (1024, (track_frames(&a) - 1024 - 3 * 44_100) as u32));
+    assert_eq!((*delay, *padding), (1024, (track_frames(&a, 44_100) - 1024 - 3 * 44_100) as u32));
     assert_eq!(fake.written(), 3 * 44_100, "the frames heard");
     rig.engine.stop();
 }
