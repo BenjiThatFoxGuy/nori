@@ -2591,7 +2591,8 @@ fn sound_changes_seamlessly() {
     for (what, a, first, steps, late_ms) in cases {
         let (rig, live, asked) = stepped(&[("a", &a)], prefs_off(), first.clone(), &steps);
         heard_as_rendered(&rig, &live, &a, &first, &steps, &asked, late_ms);
-        assert_eq!(rig.server.requests.lock().len(), 1, "{what}: {:?}", rig.server.requests.lock());
+        let requests = rig.server.requests.lock().clone();
+        assert_eq!(requests.len(), 1, "{what}: {requests:?}");
         if what == "silence skipping" {
             assert!(rig.heard.lock().len() < a.len() - RATE as usize * 2 * 3, "the first silence mostly skipped");
         }
@@ -3731,7 +3732,8 @@ fn repeat_one_with_automix_plays_on() {
     let (i2, p2) = place(&rig);
     assert_eq!((i1, i2), (Some(0), Some(0)));
     assert!(p1 < 30_000 && p2 >= p1 + 2_500, "plays on from the start: {p1} -> {p2}");
-    assert_eq!(rig.events.lock().iter().filter(|e| matches!(e, Event::Looped { .. })).count(), 1, "one loop: {:?}", rig.events.lock());
+    let events = rig.events.lock().clone();
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Looped { .. })).count(), 1, "one loop: {events:?}");
     assert!(!rig.ended());
     rig.engine.stop();
 }

@@ -2626,7 +2626,8 @@ mod tests {
             assert!(l.error().is_none(), "not a failure: {:?}", l.error());
             assert_eq!(l.length(), says.then_some(3_000_000), "the real length, or none known (says {says})");
             assert_eq!(l.shortened(), 1);
-            assert_eq!(s.opens.lock().iter().filter(|&&o| o == probe).count(), 1, "asked once: {:?}", s.opens.lock());
+            let opens = s.opens.lock().clone();
+            assert_eq!(opens.iter().filter(|&&o| o == probe).count(), 1, "asked once: {opens:?}");
 
             r.seek(SeekFrom::Start(2_999_000)).unwrap();
             let tail = read(&mut r, 1000);
@@ -2707,6 +2708,8 @@ mod tests {
         stop.store(true, Ordering::Release);
         l.nudge();
         assert!((0..8).all(|_| gave_up.recv_timeout(STUCK).expect("the nudge wakes the readers")));
+        // Not woken by the song failing: the held source fails at its own deadline.
+        assert_eq!(l.error(), None, "the readers gave up before the song failed");
         answer.bump();
     }
 
