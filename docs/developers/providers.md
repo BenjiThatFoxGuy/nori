@@ -552,7 +552,10 @@ Android lists only music, as the music permission lets it read nothing else. Med
 itself. An album with no picture of its own takes MediaStore's (`Files::album_art`), which comes from its
 folder (`cover.jpg`, `folder.jpg`) where the files hold none. The app keeps it under `local-covers/`,
 written whole. A picture the app fails to keep (a full disk) leaves its album without one: the sync goes
-on, counts it (`IngestStats::pictures_failed`), and the next sync asks again.
+on, counts it (`IngestStats::pictures_failed`), and the next sync asks again. The platform is asked once per change of the
+file it is asked of: a sync keeps each answer with that file's size and time (`local_found`), so a
+rebuild for another file's change asks nothing. A folder picture changed alone shows once its album's
+file changes.
 MediaStore's playlists are the `.m3u` files in the music folders (`Files::playlists`). Other players ask for
 more to read folder pictures: foobar2000 asks for `READ_MEDIA_IMAGES`, and Auxio reads folders the user
 grants through the system's picker.

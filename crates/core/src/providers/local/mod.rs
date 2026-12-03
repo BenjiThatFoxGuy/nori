@@ -639,6 +639,27 @@ mod tests {
         assert_eq!(v.len(), 1);
     }
 
+    /// The platform is asked for an album's picture once per change of the file it is asked of: a sync
+    /// that indexes again for another file's change takes the picture it gave before.
+    #[test]
+    fn a_picture_is_asked_for_only_when_its_file_changed() {
+        let dir = TempDir::new("local-picture-kept");
+        library(&dir);
+        let files = Arc::new(Failing::new(&dir));
+        let c = opened(&dir, files.clone());
+        block(c.sync_library()).unwrap();
+        assert_eq!(files.asked.swap(0, Ordering::Relaxed), 1, "First's, whose files hold none");
+        put(&dir, "Hits/02.flac", &flac(770.0, &["TITLE=Down Again", "ARTIST=Di", "ALBUM=Hits"], None));
+        block(c.sync_library()).unwrap();
+        assert_eq!(files.asked.load(Ordering::Relaxed), 0);
+        let cover = dir.join("Ann/First/cover.jpg").to_string_lossy().into_owned();
+        assert_eq!(song(&c, "Opening").cover_art.as_deref(), Some(cover.as_str()), "the picture it gave");
+        let ann = ["TITLE=Opening", "ARTIST=Ann", "ALBUMARTIST=Ann", "ALBUM=First", "TRACKNUMBER=1", "GENRE=Jazz", "DATE=1997", "COMMENT=retagged"];
+        put(&dir, "Ann/First/01.flac", &flac(440.0, &ann, None));
+        block(c.sync_library()).unwrap();
+        assert_eq!(files.asked.load(Ordering::Relaxed), 1, "its file changed");
+    }
+
     /// A computer's files, its Music folder `/m/Music`.
     struct Computer;
 
