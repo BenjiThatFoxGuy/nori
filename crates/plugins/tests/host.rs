@@ -331,9 +331,8 @@ fn its_lifecycle_overrides_and_reaches_only_its_hosts() {
     let session = Arc::new(Session::default());
     let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
     plugins.set_transport(Some(session.web.clone()));
+    // New, it is on and starts at once.
     plugins.install(&fixture("")).unwrap();
-    assert!(plugins.overrides().is_empty());
-    plugins.turn(ID.into(), true);
     let w = plugins.worker(ID).unwrap();
     // Calls run in order: once this one answers, `start` has run.
     assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1));
