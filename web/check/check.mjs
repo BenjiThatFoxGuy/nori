@@ -1363,6 +1363,44 @@ if (!only || only.includes("bound")) {
   expect(sent.args[1] === second.id && renamedAfter, "after a switch, a playlist page's Rename is bound to the profile open and goes through");
 }
 
+if (!only || only.includes("filterswitch")) {
+  // Albums and Songs as another profile opens under them: the filter picked goes, and the filter's choices
+  // are read again.
+  await noPane();
+  await hash("#/settings/Servers", "settings");
+  const first = await openProfile();
+  const second = await addProfile();
+  await page.click(`${profileRow(first.id)} .opens`);
+  await profilesListed(2, first.id);
+  const unwatch = await watchCalls();
+  const filtered = async (path, top) => {
+    await hash(path, top);
+    await page.waitForFunction(() => document.querySelectorAll(".bar .chip.filter").length === 2, { timeout: 30000 });
+    await (await page.$$(".bar .chip.filter"))[1].click();
+    await page.waitForSelector("dialog .group-row");
+    await page.click("dialog .group-row");
+    await page.waitForFunction(() => document.querySelectorAll("dialog .group-row").length > 1);
+    await (await page.$$("dialog .group-row"))[1].click();
+    await page.keyboard.press("Escape");
+    await page.waitForSelector(".bar .active-filter", { timeout: 5000 });
+    await page.evaluate(() => (window.sent = []));
+    await switchTo(second.id);
+    await page.waitForFunction(() => window.sent.some((c) => c.call === "library_facets"), { timeout: 10000 }).catch(() => {});
+    const left = { chip: !!(await page.$(".bar .active-filter")), facets: await page.evaluate(() => window.sent.some((c) => c.call === "library_facets")) };
+    await switchTo(first.id);
+    return left;
+  };
+  const albumsLeft = await filtered("#/albums/alphabeticalByName", "albums");
+  const songsLeft = await filtered("#/songs", "songs");
+  await unwatch();
+  await hash("#/settings/Servers", "settings");
+  await removeProfile(second.id);
+  await profilesListed(1, first.id);
+  report.filterswitch = { albumsLeft, songsLeft };
+  expect(!albumsLeft.chip && albumsLeft.facets, "another profile opened on Albums drops the filter picked and reads the filter's choices again");
+  expect(!songsLeft.chip && songsLeft.facets, "another profile opened on Songs drops the filter picked and reads the filter's choices again");
+}
+
 if (!only || only.includes("crash")) {
   // A panic aborts the player's module: the worker goes, another starts over the saved session, at the
   // song and place this page saw last, playing on.
