@@ -5142,9 +5142,8 @@ impl App {
     /// The account sheet of saved profile `profile`, not the one in use: a client of its own signs it in
     /// and out, so nothing else opens.
     fn account_apart(&mut self, profile: SavedServer) {
-        let open = self.session.as_ref().zip(self.root.app.settings.current().and_then(|p| p.active_server().cloned())).map(|(s, p)| (s.client.clone(), p));
         let tx = self.tx.clone();
-        match self.root.account(&profile, open, Box::new(move || tx.send(Msg::Pictured))) {
+        match self.root.account(&profile, Box::new(move || tx.send(Msg::Pictured))) {
             Ok(account) => {
                 let offer = account.client().sign_in_offer();
                 self.apart = Some((account, profile));

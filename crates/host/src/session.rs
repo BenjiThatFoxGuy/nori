@@ -528,7 +528,7 @@ impl Session {
         #[cfg(feature = "desktop")]
         let media = o.mpris.map(|m| crate::remote::Media::new(m, covers.clone(), core.clone()));
         let pictured = o.out.clone();
-        let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)), None);
+        let account = crate::account::Account::new(client.clone(), core.session.settings.clone(), o.profile.id.clone(), Box::new(move || pictured(Said::Pictured)));
         let parts = Parts {
             account,
             core,

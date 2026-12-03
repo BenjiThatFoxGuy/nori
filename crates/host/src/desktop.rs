@@ -154,17 +154,16 @@ impl Root {
         }
     }
 
-    /// `profile`'s account apart from the session open on `open` (its client and profile), with a core and
-    /// client of its own over the profile's own connections, so editing it opens nothing else; `pictured`
-    /// hears its picture change.
-    pub fn account(&self, profile: &SavedServer, open: Option<(Arc<nori_core::client::Client>, SavedServer)>, pictured: Box<dyn Fn() + Send + Sync>) -> Result<crate::account::Account, String> {
+    /// `profile`'s account apart from the session open, with a core and client of its own over the
+    /// profile's own connections, so editing it opens nothing else; `pictured` hears its picture change.
+    pub fn account(&self, profile: &SavedServer, pictured: Box<dyn Fn() + Send + Sync>) -> Result<crate::account::Account, String> {
         let core = nori_core::Core::new(crate::db_path(&self.data), nori_core::settings::server_db_id(&profile.id), self.app.clone()).map_err(|e| format!("the database: {e}"))?;
         core.use_kinds(self.plugins().kinds.clone());
         core.configure_profile(profile.clone()).map_err(|e| format!("the server: {e}"))?;
         let http = Http::for_profile(profile, &self.data);
         let client = nori_core::client::Client::new(core, http.clone(), nori_core::covers::CoverNet::over(http));
         client.set_profile(crate::net(profile));
-        Ok(crate::account::Account::new(client, self.app.settings.clone(), profile.id.clone(), pictured, open))
+        Ok(crate::account::Account::new(client, self.app.settings.clone(), profile.id.clone(), pictured))
     }
 
     /// Removes saved profile `id` and, off this thread (a library is many rows), its rows in the database.
