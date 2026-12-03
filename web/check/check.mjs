@@ -837,6 +837,29 @@ if (!only || only.includes("back")) {
   expect(second.startsWith("#/albums"), "the next Back returns to the page before");
 }
 
+if (!only || only.includes("stall")) {
+  // A song whose server never answers fails after the engine's wait, and its request is called off, so
+  // the browser's few connections to the server don't fill with songs no one reads.
+  let player;
+  for (const w of page.workers()) if (await w.evaluate(() => self.name === "player")) player = w;
+  await player.evaluate(() => {
+    const own = self.fetch;
+    Object.assign(self, { stalled: { asked: 0, calledOff: 0 }, unstall: () => (self.fetch = own) });
+    self.fetch = function (req, ...rest) {
+      if (!(req instanceof Request) || !req.url.includes("/rest/stream")) return own.call(this, req, ...rest);
+      self.stalled.asked++;
+      return new Promise((_, fail) => req.signal.addEventListener("abort", () => (self.stalled.calledOff++, fail(new DOMException("called off", "AbortError")))));
+    };
+  });
+  await hash(`#/album/${album("Second Wind", "Gamma Ray Trio")}`, "album");
+  await (await page.$$(".songs li .play"))[0].click();
+  const calledOff = await player.waitForFunction(() => self.stalled.calledOff > 0, { timeout: 60000, polling: 500 }).then(() => true, () => false);
+  const stalled = await player.evaluate(() => (self.unstall(), self.stalled));
+  await ask("pause");
+  report.stall = stalled;
+  expect(stalled.asked > 0 && calledOff, "a song whose server never answers has its request called off once the wait for it ends");
+}
+
 if (!only || only.includes("instant")) {
   // Pause, play, seek and next act on what is heard at once, on the sound card's clock: pause is silent
   // within 50 ms and play sounds again as soon, a seek and a skip are heard from their place, and the
