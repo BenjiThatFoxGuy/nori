@@ -31,6 +31,9 @@ type Opening = Arc<dyn Fn(&mut Store<Host>, &Plugin) -> wasmtime::Result<()> + S
 
 type ProviderAnswer = Option<Option<ProviderInfo>>;
 
+/// A provider's info asked of its instance, set once it answers.
+type InfoAsked = Arc<OnceLock<ProviderAnswer>>;
+
 /// Completes the first info request when its job runs or is dropped.
 struct InfoReply(Arc<OnceLock<ProviderAnswer>>);
 
@@ -51,8 +54,9 @@ impl Drop for InfoReply {
 pub struct Worker {
     jobs: mpsc::Sender<Job>,
     opening: Arc<Mutex<Option<Opening>>>,
-    /// A provider's info, set by its first call: None when it didn't answer, or is no provider.
-    info: Arc<OnceLock<ProviderAnswer>>,
+    /// A provider's info, asked as its first call and again after it didn't answer; None for a plugin
+    /// that is no provider.
+    info: Arc<Mutex<Option<InfoAsked>>>,
 }
 
 impl Worker {
@@ -95,24 +99,39 @@ impl Worker {
                 }
             })
             .map_err(|e| Refusal::Unreadable(format!("Could not instantiate the plugin component: {e}")))?;
-        let info: Arc<OnceLock<ProviderAnswer>> = Arc::default();
+        let worker = Worker { jobs, opening, info: Arc::default() };
         if provider {
-            let reply = InfoReply(info.clone());
-            let _ = jobs.send(Box::new(move |running| {
-                reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
-            }));
-        } else {
-            let _ = info.set(None);
+            *worker.info.lock().expect("not poisoned") = Some(worker.ask_info());
         }
-        Ok(Worker { jobs, opening, info })
+        Ok(worker)
+    }
+
+    fn ask_info(&self) -> InfoAsked {
+        let asked = InfoAsked::default();
+        let reply = InfoReply(asked.clone());
+        let _ = self.jobs.send(Box::new(move |running| {
+            reply.send(attempt(running, |store, plugin| plugin.nori_plugin_provider().call_info(store)));
+        }));
+        asked
     }
 
     /// The provider's info as it said it (what its add form asks, how its account signs in); None
-    /// when it didn't answer (it can't start, or trapped). It never changes while the plugin runs, so
-    /// it is asked once, as its first call, and asking here never waits behind the plugin's other
-    /// calls (a read on its way over the network).
+    /// when it didn't answer (it can't start, or trapped), and asked again on the next look, as a fresh
+    /// instance may answer. It never changes while the plugin runs, so it is asked as its first call,
+    /// and asking here never waits behind the plugin's other calls (a read on its way over the network).
     pub fn provider_info(&self) -> Option<Option<ProviderInfo>> {
-        self.info.wait().clone()
+        let asked = self.info.lock().expect("not poisoned").clone()?;
+        if let Some(said) = asked.wait().clone() {
+            return Some(said);
+        }
+        let again = {
+            let mut info = self.info.lock().expect("not poisoned");
+            if info.as_ref().is_some_and(|i| Arc::ptr_eq(i, &asked)) {
+                *info = Some(self.ask_info());
+            }
+            info.clone()?
+        };
+        again.wait().clone()
     }
 
     /// Tells the instance `f` now, and each fresh one (started after a failed call) before its calls:
@@ -186,33 +205,23 @@ impl Drop for Leaves {
 pub(crate) const DECIDE_FUEL: u64 = 2_000_000_000;
 
 impl Worker {
-    /// Runs `f` on the plugin's thread with a decider's fuel and waits at most `budget` on `clock` for
-    /// it; None past it, or when its call failed. An answer that comes later is dropped, and a call
-    /// whose caller has gone by its turn is skipped.
-    pub(crate) fn decide<R: Send + 'static>(&self, clock: &dyn nori_tasks::Tasks, budget: std::time::Duration, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
-        let (began, begun) = futures_channel::oneshot::channel();
+    /// Runs `f` on the plugin's thread with a decider's fuel; None when its call failed. Dropped before
+    /// its turn (its caller's budget spent, [`crate::Plugins::within`]), the call is skipped.
+    pub(crate) async fn decide<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Plugin) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         let (answer, answered) = futures_channel::oneshot::channel();
         let job: Job = Box::new(move |running| {
+            // Its caller has gone: the thread goes on to what is still awaited.
+            if answer.is_canceled() {
+                return;
+            }
             let Some(r) = running.as_mut() else { return };
             if r.store.set_fuel(DECIDE_FUEL).is_err() {
                 return;
             }
-            // Its caller has gone (it waited past its budget): the thread goes on to what is still awaited.
-            if began.send(()).is_err() {
-                return;
-            }
             let _ = answer.send(attempt(running, f));
         });
-        let out_of_time = clock.sleep(budget);
         self.jobs.send(job).ok()?;
-        let mut got = None;
-        let asked = async {
-            if begun.await.is_ok() {
-                got = answered.await.ok().flatten();
-            }
-        };
-        nori_tasks::block_on(crate::timers::before(asked, out_of_time));
-        got
+        answered.await.ok().flatten()
     }
 }
 

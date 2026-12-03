@@ -239,6 +239,7 @@ impl Lan {
         *self.waits.lock().expect("not poisoned")
     }
 
+    #[cfg(feature = "testing")]
     pub(crate) fn set_waits(&self, waits: PeerWaits) {
         *self.waits.lock().expect("not poisoned") = waits;
     }

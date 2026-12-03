@@ -69,13 +69,12 @@ impl Door {
                     live.fetch_sub(1, Ordering::AcqRel);
                     continue;
                 }
-                let (answer, live) = (answer.clone(), live.clone());
+                let (answer, place) = (answer.clone(), Place(live.clone()));
                 let _ = std::thread::Builder::new().name("nori-plugin-door-in".into()).spawn(move || {
-                    let _ = conn.set_read_timeout(Some(request_wait));
-                    if let Some(request) = conn.try_clone().ok().and_then(|c| read(&mut BufReader::new(c))) {
+                    let _place = place;
+                    if let Some(request) = conn.set_read_timeout(Some(request_wait)).ok().and_then(|()| conn.try_clone().ok()).and_then(|c| read(&mut BufReader::new(c))) {
                         answer(request, conn);
                     }
-                    live.fetch_sub(1, Ordering::AcqRel);
                 });
             }
         })?;
@@ -84,6 +83,16 @@ impl Door {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+}
+
+/// A connection's place among the [`MAX_CONNECTIONS`], given back however its thread ends, or if it
+/// never starts.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -209,5 +218,40 @@ mod tests {
         assert_eq!(Arc::strong_count(&held), 2);
         drop(door);
         assert_eq!(Arc::strong_count(&held), 1);
+    }
+
+    /// The door's answer to `path`: its status line, or empty when the connection was closed unread.
+    fn asked(port: u16, path: &str) -> String {
+        let mut conn = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        conn.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+        let _ = conn.write_all(format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes());
+        let mut answer = String::new();
+        let _ = conn.read_to_string(&mut answer);
+        answer.lines().next().unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn a_connection_whose_answer_panicked_gives_its_place_back() {
+        let door = Door::open(nori_testdir::STUCK, Box::new(|r, conn| {
+            assert_ne!(r.path, "/panic", "a bug in the answer");
+            respond(conn, &Response::status(200));
+        }))
+        .unwrap();
+        for _ in 0..MAX_CONNECTIONS {
+            assert_eq!(asked(door.port(), "/panic"), "");
+        }
+        // The last thread may still be unwinding: the door answers once it has gone.
+        let since = std::time::Instant::now();
+        while asked(door.port(), "/") != "HTTP/1.1 200 OK" {
+            assert!(since.elapsed() < nori_testdir::STUCK, "every place is taken");
+        }
+    }
+
+    #[test]
+    fn a_connection_that_cannot_be_given_its_deadline_is_closed() {
+        let door = Door::open(Duration::ZERO, Box::new(|_, conn| respond(conn, &Response::status(200)))).unwrap();
+        let mut conn = TcpStream::connect(("127.0.0.1", door.port())).unwrap();
+        conn.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+        assert_eq!(conn.read(&mut [0; 1]).ok(), Some(0), "it waits for a request with no end");
     }
 }

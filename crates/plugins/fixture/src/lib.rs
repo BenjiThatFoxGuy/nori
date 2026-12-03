@@ -114,6 +114,10 @@ impl Lifecycle for Test {
             };
             nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "unclaimed", &[heard]);
         }
+        if id == "wait-none" {
+            let first = nori_plugin_sdk::http::wait(&[]);
+            nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "waited", &[first.to_string()]);
+        }
         if id == "together" {
             let heard = fetch_together("https://allowed.example/together/one", "https://allowed.example/together/two");
             nori_plugin_sdk::notices::show(nori_plugin_sdk::notices::Tone::Info, "together", &[heard]);

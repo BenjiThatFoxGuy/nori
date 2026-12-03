@@ -274,6 +274,19 @@ impl Tasks for Native {
             crate::block_on(waited)
         }
     }
+
+    fn block_within(&self, within: Duration, mut waited: Pin<&mut (dyn Future<Output = ()> + Send + '_)>) -> bool {
+        if self.shared.state().simulated.is_none() {
+            return crate::block_within(within, waited);
+        }
+        // The test's clock: the executor fires the timer once the test moves the clock past it.
+        let mut out_of_time = self.sleep(within);
+        crate::block_on(std::future::poll_fn(|cx| match (waited.as_mut().poll(cx), out_of_time.as_mut().poll(cx)) {
+            (Poll::Ready(()), _) => Poll::Ready(true),
+            (_, Poll::Ready(())) => Poll::Ready(false),
+            _ => Poll::Pending,
+        }))
+    }
 }
 
 fn run(shared: &Shared) {

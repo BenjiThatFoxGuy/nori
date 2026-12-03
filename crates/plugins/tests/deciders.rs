@@ -11,6 +11,7 @@ use nori_model::Song;
 use nori_net::transport::{Exchange, Network, Transport, TransportError, TransportResponse};
 use nori_player::outputs::OutputPort;
 use nori_plugins::testing::FIXTURE;
+use nori_tasks::Tasks;
 use nori_testdir::STUCK;
 
 fn song(id: &str, title: &str) -> Song {
@@ -118,6 +119,30 @@ fn a_decider_past_its_budget_keeps_noris_answer() {
     assert_eq!(leveled.recv_timeout(STUCK), Ok(None), "nori's answer while the plugin's is still held");
     held.set(|s| s.1 = true);
     assert_eq!(plugins.leveling(&song("l", "fixture level"), -2.0, &|_| true), Some(-5.0), "its late answer dropped, it answers the next");
+}
+
+/// The caller keeps its budget itself: the plugin host's executor, held busy (compiling a plugin, a
+/// device's retry), never keeps a decision past it.
+#[test]
+fn a_decider_past_its_budget_keeps_noris_answer_while_the_host_is_busy() {
+    let dir = nori_testdir::TempDir::new("plugins-deciders-busy");
+    let host = Arc::new(nori_tasks::Native::new("plugins-deciders-busy").unwrap());
+    let (plugins, _) = common::plugged_on(&dir, "", host.clone());
+    let held = Arc::new(Held::default());
+    plugins.set_transport(Some(held.clone()));
+    let (busy, (free, freed)) = (Arc::new(Held::default()), mpsc::channel::<()>());
+    let holding = busy.clone();
+    host.spawn(Box::pin(async move {
+        holding.set(|s| s.0 = true);
+        let _ = freed.recv();
+    }));
+    busy.until(|s| s.0);
+    let (tx, leveled) = mpsc::channel();
+    let asking = plugins.clone();
+    std::thread::spawn(move || tx.send(asking.leveling(&song("h", "fixture held"), -2.0, &|_| true)));
+    assert_eq!(leveled.recv_timeout(STUCK), Ok(None), "nori's answer while the host and the plugin are busy");
+    drop(free);
+    held.set(|s| s.1 = true);
 }
 
 /// What a decider's call costs, from nori's side: a short one (the song shown) and a shuffle of a

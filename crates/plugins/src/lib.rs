@@ -61,7 +61,9 @@ pub use cast::{Card, Cards, Media, Service, TxtEntry};
 pub use hooks::Press;
 pub use host::{Side, Value};
 pub use kept::{KeptPlugin, KeptPlugins, PluginRestored, PluginReturn};
-pub use lan::{Cast, CastButton, CastKind, CastLook, CastTarget, PeerWaits};
+pub use lan::{Cast, CastButton, CastKind, CastLook, CastTarget};
+#[cfg(feature = "testing")]
+pub use lan::PeerWaits;
 pub use sink::{Encoding, Sink};
 pub use notification::{ButtonPress, NotificationButton};
 pub use manifest::{AssetSpec, Category, DeviceFilter, Glyph, Hook, ItemKind, Manifest, MenuSpec, Permission, Place, Refusal, RowKind, RowSpec, Slot, WakeEvent, API, POINTS};
@@ -229,6 +231,7 @@ impl Plugins {
                 Some(Installed { manifest: Arc::new(manifest), enabled: e.enabled, repo: e.repo.clone(), held: e.held, key: e.key.clone(), crashed: e.crashed })
             })
             .collect();
+        package::sweep(&dir);
         let (marks, last) = safe::Marks::open(dir.join("safe"), !installed.is_empty());
         let (mut safe_start, mut paused) = (None, Vec::new());
         if let Some(last) = last.map(|l| l.crashed(side.last_exit())) {
@@ -392,8 +395,23 @@ impl Plugins {
 
     /// How long the plugins' sockets wait on a device or server before giving up on it; tests lengthen
     /// it, so a busy machine is never taken for a peer that went.
+    #[cfg(feature = "testing")]
     pub fn wait_for_peers(&self, waits: PeerWaits) {
         self.lan.set_waits(waits);
+    }
+
+    /// `asked`'s answer if it comes within `budget`, waited for on this thread: on the clock the client
+    /// gave, else in real time, never on the host's executor, which may be busy (compiling a plugin).
+    pub(crate) fn within<R: Send>(&self, budget: std::time::Duration, asked: impl std::future::Future<Output = Option<R>> + Send) -> Option<R> {
+        let mut got = None;
+        {
+            let mut waited = std::pin::pin!(async { got = asked.await });
+            match self.tasks.get() {
+                Some(tasks) => tasks.block_within(budget, waited.as_mut()),
+                None => nori_tasks::block_within(budget, waited),
+            };
+        }
+        got
     }
 
     pub(crate) fn tasks(&self) -> Arc<dyn nori_tasks::Tasks> {

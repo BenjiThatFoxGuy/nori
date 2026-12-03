@@ -167,6 +167,26 @@ fn a_first_start_that_fails_keeps_the_install() {
     assert_eq!(again.installed().len(), 1, "kept in the index");
 }
 
+/// A provider that couldn't start (its store unwritable for a moment) is asked its info again: its add
+/// form isn't left empty for the instance's life.
+#[test]
+fn a_provider_that_could_not_start_is_asked_its_info_again() {
+    let dir = nori_testdir::TempDir::new("plugins-info-again");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    plugins.turn(ID.into(), false);
+    let store = dir.path().join(ID).join("store");
+    let _ = std::fs::remove_dir_all(&store);
+    std::fs::write(&store, b"").unwrap();
+    plugins.turn(ID.into(), true);
+    let worker = plugins.worker(ID).unwrap();
+    assert!(worker.provider_info().is_none(), "its start fails writing its store");
+    std::fs::remove_file(&store).unwrap();
+    assert!(worker.provider_info().is_some_and(|said| said.is_some()), "asked again, it answers");
+}
+
 #[test]
 fn provider_info_returns_after_a_host_panic() {
     let dir = nori_testdir::TempDir::new("plugins-start-panic");
@@ -896,4 +916,45 @@ fn a_call_given_up_drops_its_requests() {
     assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "the next call goes on");
     // Each request is dropped on its own thread, in no order with the next call.
     assert_eq!(held.until(|w| w.dropped == 2).dropped, 2, "both requests dropped");
+}
+
+/// A call given up while the plugin waits in a request it sent and waits for itself (`http.fetch`)
+/// lets it go too.
+#[test]
+fn a_call_given_up_drops_the_request_it_waits_in() {
+    let dir = nori_testdir::TempDir::new("plugins-given-up-fetch");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    plugins.turn(ID.into(), true);
+    let w = plugins.worker(ID).unwrap();
+    assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1), "started over the web that answers");
+    let held = Arc::new(Held::default());
+    plugins.set_transport(Some(held.clone()));
+    let mut given_up = Box::pin(w.call(|s, p| p.nori_plugin_lifecycle().call_action(s, "put")));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(given_up.as_mut(), &mut cx).is_pending());
+    assert_eq!(held.until(|w| w.asked == 1).asked, 1, "its request on its way");
+    drop(given_up);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let next = w.clone();
+    std::thread::spawn(move || tx.send(nori_tasks::block_on(next.call(|_, _| Ok(2)))));
+    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(2)), "the next call goes on");
+    assert_eq!(held.until(|w| w.dropped == 1).dropped, 1, "its request dropped");
+}
+
+#[test]
+fn waiting_for_no_requests_answers_at_once() {
+    let dir = nori_testdir::TempDir::new("plugins-wait-none");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    let w = plugins.worker(ID).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(nori_tasks::block_on(w.call(|s, p| p.nori_plugin_lifecycle().call_action(s, "wait-none")))));
+    assert_eq!(rx.recv_timeout(nori_testdir::STUCK), Ok(Some(())), "its thread held for good");
+    let said = session.notices.lock().unwrap().iter().find(|(w, _)| w == "waited").map(|(_, a)| a.clone());
+    assert_eq!(said, Some(vec![u64::MAX.to_string()]));
 }

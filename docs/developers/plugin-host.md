@@ -61,11 +61,13 @@ work, in this order:
 1. It reads the package's files and the manifest from the wasm's `nori:plugin` section.
 2. It checks the manifest's API version, id, override keys (`nori_settings::overrides::overridable`),
    assets and stage slot. `Plugins::admits` checks the pinned key.
-3. It writes the files to `.<id>.new/` beside the installed version, with `manifest.bin`.
+3. It writes the files to a folder of its own beside the installed version (`.<id>.new-<n>/`), with
+   `manifest.bin`, so two installs of one plugin never share one.
 4. It compiles the component there (`runtime::component`). A component that imports a call of an
    interface not in `runtime::LINKED` is refused as `Refusal::Needs`.
-5. It moves the old version's `store/`, `cache/` and `assets/` into the new folder, and swaps the
-   folders.
+5. Under the plugin's store lock, it moves the old version's `store/`, `cache/` and `assets/` into the
+   new folder, and swaps the folders. If a step fails, the installed version is put back as it was.
+   What an install stopped midway leaves is removed when the plugins next open.
 
 A package from a repo is fetched first, and `nori_plugin_index::package::checked` compares its sha256
 and verifies its signature before step 1. The install sheet runs steps 1 and 2 only.
@@ -92,14 +94,16 @@ call. Its calls may block: its HTTP waits on the core's transport there, so the 
 wait on a plugin.
 
 - **A provider's info.** The worker asks for the add form and sign-in first and caches the answer
-  (`Worker::provider_info`). If the worker exits during startup, waiting callers get no info.
+  (`Worker::provider_info`). If the worker exits during startup, waiting callers get no info. One that
+  didn't answer (it couldn't start, or trapped) is asked again at the next look.
 - **Song preparation.** The plugin host owns the preparation workers. The settings hold a weak
   reference because the workers can read and change those same settings.
 - **Fresh instances.** A call that traps or spends its fuel fails, and the instance is dropped. The
   next job makes a fresh one, which runs `lifecycle.start` again and hears the provider's opening again
   (`Worker::opens`).
 - **Fuel.** Each job gets `runtime::CALL_FUEL`. A decider's call gets `worker::DECIDE_FUEL`, and
-  `Worker::decide` waits at most its budget. An answer that comes later is dropped.
+  `Plugins::within` waits at most its budget, on the caller's own thread (`Tasks::block_within`), so a
+  busy plugin executor never holds playback. An answer that comes later is dropped.
 - **Callers that left.** A `call` whose caller has gone, such as a search typed over, is skipped when
   its turn comes. A call that already began stops waiting for its HTTP (`host::Caller`). Its requests
   on their way are dropped and answer with an error, and new ones are refused. The plugin returns
