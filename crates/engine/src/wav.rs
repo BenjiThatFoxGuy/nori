@@ -246,7 +246,8 @@ mod tests {
     /// to it.
     #[test]
     fn plays_again_once_opened_for_another_format() {
-        let mut t = RingTrack::new(Box::new(WavOutput::to(None, 1_000.0)));
+        // Unpaced: each period is pulled as soon as the last, so no real time passes between them.
+        let mut t = RingTrack::new(Box::new(WavOutput::to(None, f64::INFINITY)));
         t.play();
         for channels in [2, 1] {
             t.open(Format { rate: 44_100, channels, encoding: Encoding::Pcm16 });
