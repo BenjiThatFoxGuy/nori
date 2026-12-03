@@ -283,13 +283,14 @@ class Downloads(
         main.post { if (lazyManager.isInitialized()) manager.setStopReason(null, STOP_PROFILE_AWAY) }
     }
 
-    /** The downloads the profile in use holds run, and any other profile's wait for it. Main thread, where media3 reports. */
+    /**
+     * The downloads the profile open holds run, and any other profile's wait for it ([stopReasons]). Main
+     * thread, where media3 reports; media3 applies them after a stop sent before.
+     */
     private fun claim(m: DownloadManager) {
         val h = DownloadsJni.h
         if (h == 0L) return
-        for (d in m.currentDownloads) {
-            stopReasonFor(d.stopReason, DownloadsJni.named(h, d.request.id) != null)?.let { m.setStopReason(d.request.id, it) }
-        }
+        for ((name, reason) in stopReasons(m.currentDownloads.map { it.request.id }) { DownloadsJni.named(h, it) != null }) m.setStopReason(name, reason)
     }
 
     /** How many songs download at once (the core's `transfers::DOWNLOADS_AT_ONCE`). */
@@ -1321,11 +1322,9 @@ private val DownloadRequest.key: ItemKey? get() = keyIn(DownloadsJni.h)
 private fun DownloadRequest.keyIn(h: Long): ItemKey? = DownloadsJni.named(h, id)?.let { itemKeysOf(listOf(it)).single() }
 
 /**
- * The stop reason media3 gives a download with [stopReason] now, the profile in use holding it ([claimed]) or
- * not; null when it keeps its own.
+ * The stop reason of each download saved under [names]: none for one the profile open holds ([holds]),
+ * [Downloads.STOP_PROFILE_AWAY] for another profile's. Each is said whatever media3's copy of it says: that
+ * copy may not have caught up with a stop sent just before ([Downloads.switching]).
  */
-internal fun stopReasonFor(stopReason: Int, claimed: Boolean): Int? = when {
-    claimed && stopReason == Downloads.STOP_PROFILE_AWAY -> Download.STOP_REASON_NONE
-    !claimed && stopReason == Download.STOP_REASON_NONE -> Downloads.STOP_PROFILE_AWAY
-    else -> null
-}
+internal fun stopReasons(names: List<String>, holds: (String) -> Boolean): List<Pair<String, Int>> =
+    names.map { it to if (holds(it)) Download.STOP_REASON_NONE else Downloads.STOP_PROFILE_AWAY }

@@ -6,15 +6,10 @@ import org.junit.Test
 
 @androidx.media3.common.util.UnstableApi
 class StopReasonTest {
-    @Test fun aDownloadRunsOnlyWhileItsProfileIsInUse() {
-        val away = Downloads.STOP_PROFILE_AWAY
-        // (stop reason, held by the profile in use) -> the reason it gets, null: it keeps its own.
-        val table = listOf(
-            (away to true) to Download.STOP_REASON_NONE,
-            (Download.STOP_REASON_NONE to false) to away,
-            (Download.STOP_REASON_NONE to true) to null,
-            (away to false) to null,
-        )
-        for ((given, now) in table) assertEquals("$given", now, stopReasonFor(given.first, given.second))
+    private val away = Downloads.STOP_PROFILE_AWAY
+
+    @Test fun aDownloadRunsOnlyWhileItsProfileIsOpen() {
+        val held = setOf("mine")
+        assertEquals(listOf("mine" to Download.STOP_REASON_NONE, "theirs" to away), stopReasons(listOf("mine", "theirs"), held::contains))
     }
 }
