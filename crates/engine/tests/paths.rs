@@ -568,7 +568,7 @@ impl Fake {
     }
 
     /// Counts from nought again at every gapless join, as Android's offloaded AudioTrack does.
-    fn restarts_at_joins(&self) {
+    fn restart_counts_at_joins(&self) {
         self.0.lock().joins = Some(Vec::new());
     }
 
@@ -723,6 +723,10 @@ impl OffloadOutput for Fake {
 
     fn note(&mut self, what: &str) {
         self.0.lock().notes.push(what.to_string());
+    }
+
+    fn restarts_at_joins(&self) -> bool {
+        self.0.lock().joins.is_some()
     }
 
     fn pace(&self) -> f64 {
@@ -1743,6 +1747,46 @@ fn offloaded_song_cut_by_a_failing_server_waits_or_fails() {
     }
 }
 
+/// Offloaded, the next song refused by its server (a 503) through its retries while opened ahead, long
+/// before it plays: with the server back by then, it plays at its turn; still refusing, it is asked once
+/// more there, fails with the server's reason and the queue skips on.
+#[test]
+fn offload_song_refused_ahead_is_asked_again_at_its_turn() {
+    let Some(d) = encoder() else { return };
+    let (a, b) = (mp3(&d, "a", 30, 440), mp3(&d, "b", 3, 660));
+    for back in [true, false] {
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", &a), ("b", &b), ("c", &b)]);
+        server.refused.lock().push(("b".into(), 503));
+        let fake = Fake::new(MP3_ONLY);
+        fake.phone(true, false);
+        fake.0.lock().grant = None;
+        let songs = vec![("a".into(), "mp3".into(), 30_000), ("b".into(), "mp3".into(), 3_000), ("c".into(), "mp3".into(), 3_000)];
+        let rig = Rig::new(server.clone(), songs, app(), Some(fake.clone()), offload());
+        rig.engine.play_at(0, 0);
+        assert!(rig.time.until(Duration::from_secs(20), || server.asked("b") >= 4), "back {back}: b asked ahead over 1 + 2 + 4 s: {:?}", server.asked.lock());
+        rig.run(1_000);
+        assert!(fake.0.lock().head < 20 * 44_100 && !rig.heard_song("b"), "back {back}: a still plays: {:?}", rig.events.lock());
+        let ahead = server.asked("b");
+        if back {
+            server.refused.lock().clear();
+        }
+        assert!(rig.time.until(Duration::from_secs(120), || rig.events.lock().contains(&Event::State(State::Ended))), "back {back}: {:?} {:?}", rig.engine.status(), rig.events.lock());
+        let events = rig.events.lock().clone();
+        let failed: Vec<(&str, PlaybackError, &str)> = events.iter().filter_map(|e| if let Event::Error { id, kind, message } = e { Some((id.as_ref().map_or("", |k| k.id.as_str()), *kind, message.as_str())) } else { None }).collect();
+        if back {
+            assert!(failed.is_empty(), "back {back}: {failed:?}");
+            assert!(rig.heard_song("b") && rig.heard_song("c"), "back {back}: {events:?}");
+            assert_eq!(fake.written(), (3 + 3) * 44_100, "back {back}: b and c offloaded on a track of their own: {:?}", fake.notes());
+        } else {
+            assert_eq!(failed, [("b", PlaybackError::Source, "HTTP 503")], "back {back}");
+            assert_eq!(server.asked("b"), ahead + 2, "back {back}: asked once more at its turn: {:?}", server.asked.lock());
+            assert!(!rig.heard_song("b") && rig.heard_song("c"), "back {back}: c after b failed: {events:?}");
+        }
+        rig.engine.stop();
+    }
+}
+
 /// Offloaded, the last song cut short a third of the way by a server failing for good: once what the
 /// track holds has played, it stops and says why, at once; with the sleep timer set to the end of that
 /// song, the song after it does not start.
@@ -2353,7 +2397,7 @@ fn count_read_after_a_join_is_the_next_songs() {
         fake.phone(stamps, false);
         fake.0.lock().grant = None;
         if restarts {
-            fake.restarts_at_joins();
+            fake.restart_counts_at_joins();
         }
         let ms = secs as i64 * 1000;
         let rig = Rig::new(server, vec![("a".into(), "mp3".into(), ms), ("b".into(), "mp3".into(), ms)], app(), Some(fake.clone()), offload());
@@ -2368,6 +2412,37 @@ fn count_read_after_a_join_is_the_next_songs() {
         assert!(s.offloaded() && s.index == Some(1) && (2_800..=3_300).contains(&s.position_ms), "{what}: three seconds into b: {s:?}");
         rig.engine.stop();
     }
+}
+
+/// A count that runs on from the open but lags the clock (the output stood still a while and plays on
+/// from where it stopped, as a cast device rebuffering does) is where the output is: the first song plays
+/// on there, though counted from the join it lags by it would be on the next song.
+#[test]
+fn a_lagging_count_near_a_join_stays_on_its_song() {
+    let Some(d) = encoder() else { return };
+    let (a, b) = (mp3(&d, "a", 3, 440), mp3(&d, "b", 3, 660));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &a), ("b", &b)]);
+    let fake = Fake::new(MP3_ONLY);
+    fake.phone(false, false);
+    fake.0.lock().grant = None;
+    let rig = Rig::new(server, vec![("a".into(), "mp3".into(), 3_000), ("b".into(), "mp3".into(), 3_000)], app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    assert!(rig.time.until(Duration::from_secs(30), || fake.0.lock().head >= 44_100), "{:?}", fake.notes());
+    rig.engine.look();
+    rig.run(10);
+    fake.0.lock().stalled = true;
+    rig.run(3_000);
+    fake.0.lock().stalled = false;
+    let resumed = fake.0.lock().head;
+    assert!(rig.time.until(Duration::from_secs(30), || fake.0.lock().head >= resumed + 22_050), "{:?}", fake.notes());
+    rig.engine.look();
+    rig.run(10);
+    let heard_ms = (fake.0.lock().head * 1000 / 44_100) as i64;
+    let s = rig.engine.status();
+    assert!(s.index == Some(0) && (heard_ms - 100..=heard_ms + 50).contains(&s.position_ms), "a at {heard_ms} ms: {s:?} {:?}", fake.notes());
+    assert!(!rig.heard_song("b"), "{:?}", rig.events.lock());
+    rig.engine.stop();
 }
 
 #[test]
