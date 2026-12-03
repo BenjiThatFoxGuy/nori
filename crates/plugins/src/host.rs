@@ -275,6 +275,8 @@ impl Caller {
         if self.gone.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }
+        // Those answered dropped their ends.
+        on_their_way.retain(|end| !end.is_canceled());
         let (end, ended) = futures_channel::oneshot::channel();
         on_their_way.push(end);
         Some(ended)
@@ -316,18 +318,18 @@ impl Host {
     }
 }
 
-/// `exchange` sent through `transport`, waited for; dropped as soon as `ended` is (its caller has gone).
+/// `exchange` sent through `transport`, waited for; dropped as soon as `ended` is (its caller has gone),
+/// and never sent once it has.
 fn sent(transport: &dyn Transport, exchange: Exchange, ended: Option<futures_channel::oneshot::Receiver<()>>) -> Answered {
     let mut send = std::pin::pin!(transport.send(exchange));
     let mut ended = ended;
     nori_tasks::block_on(std::future::poll_fn(|cx| {
-        if let std::task::Poll::Ready(r) = send.as_mut().poll(cx) {
-            return std::task::Poll::Ready(answered(r));
+        if let Some(ended) = ended.as_mut() {
+            if std::pin::Pin::new(ended).poll(cx).is_ready() {
+                return std::task::Poll::Ready(Err(caller_gone()));
+            }
         }
-        match ended.as_mut() {
-            Some(ended) => std::pin::Pin::new(ended).poll(cx).map(|_| Err(caller_gone())),
-            None => std::task::Poll::Pending,
-        }
+        send.as_mut().poll(cx).map(answered)
     }))
 }
 
@@ -345,8 +347,9 @@ fn answered(r: Result<nori_net::transport::TransportResponse, TransportError>) -
 
 impl http::Host for Host {
     fn fetch(&mut self, request: http::Request) -> Answered {
-        let ended = self.started.ending()?;
+        // Its host looked up first: a caller that goes meanwhile is seen before anything is sent.
         let (transport, exchange) = self.exchange(request)?;
+        let ended = self.started.ending()?;
         self.mark.waiting(|| sent(&*transport, exchange, ended))
     }
 
@@ -504,6 +507,44 @@ mod tests {
         caller.leave();
         let _ = late.send(Some((0, Err(caller_gone()))));
         assert!(started.came.try_recv().is_err(), "its caller leaving, or a late answer, is kept for no one");
+    }
+
+    /// Counts what it is asked to send.
+    #[derive(Default)]
+    struct Counted(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Transport for Counted {
+        async fn get(&self, _: String, _: u32) -> Result<nori_net::transport::TransportResponse, TransportError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(nori_net::transport::TransportResponse { status: 200, body: Vec::new(), headers: Vec::new() })
+        }
+        async fn send(&self, e: Exchange) -> Result<nori_net::transport::TransportResponse, TransportError> {
+            self.get(e.url, e.timeout_ms).await
+        }
+        fn address_changed(&self) {}
+        fn network(&self) -> nori_net::transport::Network {
+            nori_net::transport::Network::Unmetered
+        }
+    }
+
+    #[test]
+    fn a_request_whose_caller_left_before_it_went_is_never_sent() {
+        let caller = Caller::default();
+        let ended = caller.on_its_way();
+        caller.leave();
+        let transport = Counted::default();
+        assert!(sent(&transport, Exchange::default(), ended).is_err());
+        assert_eq!(transport.0.load(std::sync::atomic::Ordering::Relaxed), 0, "nothing went");
+    }
+
+    #[test]
+    fn requests_answered_leave_nothing_behind_in_a_long_call() {
+        let caller = Caller::default();
+        for _ in 0..100 {
+            drop(caller.on_its_way());
+        }
+        assert_eq!(caller.on_their_way.lock().unwrap().len(), 1, "only the last one's end");
     }
 
     #[test]
