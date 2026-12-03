@@ -24,7 +24,7 @@ impl Handle {
                 Repeat::One => 1,
                 Repeat::All => 2,
             }),
-            Control::Add { songs, next } => self.enqueue(songs, next),
+            Control::Add { songs, next } => self.enqueue(songs, next, None),
             Control::Remove { index } => self.remove(index as usize),
             Control::Move { index, to } => self.move_song(index as usize, to as usize),
             Control::Clear => self.clear_upcoming(),

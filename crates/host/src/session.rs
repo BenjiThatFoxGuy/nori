@@ -854,13 +854,14 @@ impl Handle {
     }
 
     /// Adds songs after the current one (`next`) or at the end, on the device playing.
-    pub fn enqueue(&self, songs: Vec<Song>, next: bool) {
-        self.add(songs, next);
+    pub fn enqueue(&self, songs: Vec<Song>, next: bool, from: Option<PageOrigin>) {
+        self.add(songs, next, from);
     }
 
     /// Enqueues an album, playlist or artist once fetched.
     pub fn enqueue_later(&self, what: Fetch, next: bool) {
-        self.fetched(what, move |me, songs| me.add(songs, next));
+        let origin = what.origin();
+        self.fetched(what, move |me, songs| me.add(songs, next, Some(origin)));
     }
 
     /// The account's active device while it is another one, which the player shows and every control
@@ -1986,23 +1987,23 @@ impl Handle {
     }
 
     /// [`Handle::enqueue_here`] on the device playing: the active device while it is another one.
-    fn add(&self, songs: Vec<Song>, next: bool) {
+    fn add(&self, songs: Vec<Song>, next: bool, from: Option<PageOrigin>) {
         if self.guest {
             if let Some(r) = self.remotes.get() {
-                r.jam_add(queueable(songs), next);
+                r.jam_add(queueable(songs.clone(), from.clone()), next);
             }
             return;
         }
-        let Some(e) = self.remotes.elsewhere() else { return self.enqueue_here(songs, next) };
-        let songs = queueable(songs);
+        let Some(e) = self.remotes.elsewhere() else { return self.enqueue_here(songs, next, from) };
+        let songs = queueable(songs, from);
         if !songs.is_empty() {
             e.send(Op::Add { songs, next });
         }
     }
 
 
-    pub(crate) fn enqueue_here(&self, songs: Vec<Song>, next: bool) {
-        let songs = queueable(songs);
+    pub(crate) fn enqueue_here(&self, songs: Vec<Song>, next: bool, from: Option<PageOrigin>) {
+        let songs = queueable(songs, from);
         if songs.is_empty() {
             return;
         }
@@ -2023,9 +2024,20 @@ impl Handle {
 
 
 /// `songs` as they may be added to a queue: a single picked song may be a provider's; lists never include
-/// them (the server downloads whatever is requested).
-fn queueable(songs: Vec<Song>) -> Vec<Song> {
-    if songs.len() == 1 { songs } else { songs.into_iter().filter(|s| !s.is_provider()).collect() }
+/// them (the server downloads whatever is requested). Whole containers the user asked for — album,
+/// artist, playlist, mix — keep every provider song; the server downloads each as it comes up.
+fn queueable(songs: Vec<Song>, from: Option<PageOrigin>) -> Vec<Song> {
+    let whole = matches!(
+        from.as_ref().map(|o| o.kind),
+        Some(
+            nori_core::OriginKind::Album
+                | nori_core::OriginKind::Artist
+                | nori_core::OriginKind::Playlist
+                | nori_core::OriginKind::Mix
+        )
+    );
+    if whole || songs.len() == 1 { songs }
+    else { songs.into_iter().filter(|s| !s.is_provider()).collect() }
 }
 
 /// Queues `songs` for download, their covers fetched to disk too; what to say of it.
@@ -2462,6 +2474,37 @@ mod tests {
         let songs: Vec<Song> = ["ext-a", "b", "ext-c"].map(|id| Song { id: id.into(), ..Default::default() }).into();
         let ids = || queue.playlist(|p| (p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>(), p.current()));
         s.play(songs.clone(), 1, false, None);
+        assert_eq!(ids(), (vec!["b".to_string()], Some(0)));
+        s.close();
+    }
+
+    /// An album enqueued whole keeps every provider song: enqueue does not trim them,
+    /// so the queue has the whole album and octo-fiesta downloads each track as it comes up.
+    #[test]
+    fn a_provider_album_enqueues_whole() {
+        let dir = nori_testdir::TempDir::new("host-provider-album-enqueue");
+        let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
+        let profile = SavedServer { id: "own".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
+        let s = Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let album = PageOrigin::new(nori_core::OriginKind::Album, "ext-album");
+        let songs: Vec<Song> = ["ext-a", "ext-b", "ext-c"].map(|id| Song { id: id.into(), ..Default::default() }).into();
+        let ids = || queue.playlist(|p| (p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>(), p.current()));
+        s.enqueue(songs.clone(), false, Some(album.clone()));
+        assert_eq!(ids(), (vec!["ext-a".to_string(), "ext-b".into(), "ext-c".into()], Some(0)));
+        s.close();
+    }
+
+    /// A list enqueued without a container origin still trims provider songs off:
+    /// only non-provider songs are added, and the server is not asked for the rest.
+    #[test]
+    fn a_provider_song_in_a_list_enqueues_alone() {
+        let dir = nori_testdir::TempDir::new("host-provider-list-enqueue");
+        let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
+        let profile = SavedServer { id: "own".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
+        let s = Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let songs: Vec<Song> = ["ext-a", "b", "ext-c"].map(|id| Song { id: id.into(), ..Default::default() }).into();
+        let ids = || queue.playlist(|p| (p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>(), p.current()));
+        s.enqueue(songs.clone(), false, None);
         assert_eq!(ids(), (vec!["b".to_string()], Some(0)));
         s.close();
     }

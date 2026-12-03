@@ -334,7 +334,7 @@ impl Nori {
     /// Adds `songs` (JSON) after the current one (`next`) or at the end.
     pub fn enqueue(&self, songs: String, next: bool) -> Result<(), JsValue> {
         let songs: Vec<Song> = serde_json::from_str(&songs).map_err(error)?;
-        self.with(|h| h.enqueue(songs, next)).ok_or_else(|| error("not signed in"))
+        self.with(|h| h.enqueue(songs, next, None)).ok_or_else(|| error("not signed in"))
     }
 
     pub fn toggle(&self) {
@@ -418,10 +418,12 @@ impl Nori {
     /// the songs added (0: none).
     pub async fn queue_whole(&self, kind: String, id: String, next: bool, source: Option<String>, mixed: Option<bool>) -> Result<usize, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let songs = whole(&kind, id, source, mixed.unwrap_or(false))?.songs(&client).await.map_err(net_error)?;
+        let what = whole(&kind, id, source, mixed.unwrap_or(false))?;
+        let from = what.origin();
+        let songs = what.songs(&client).await.map_err(net_error)?;
         let n = songs.len();
         if n > 0 {
-            self.with(|h| h.enqueue(songs, next));
+            self.with(|h| h.enqueue(songs, next, Some(from)));
         }
         Ok(n)
     }

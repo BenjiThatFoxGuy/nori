@@ -130,7 +130,7 @@ impl RemotePlayer for HostPlayer {
             }
             Op::Move { from, to, .. } => h.move_here(from as usize, to as usize),
             Op::Restore { song, index } => h.put_back_from_afar(song, index as usize),
-            Op::Add { songs, next } => h.enqueue_here(songs, next),
+            Op::Add { songs, next } => h.enqueue_here(songs, next, None),
             Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, .. } => h.replace(songs, index as usize, position_ms, play, order, shuffle, repeat),
             Op::Shuffle { on } => h.shuffle_here(on),
             Op::Repeat { mode } => h.repeat_here(mode),

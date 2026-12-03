@@ -1386,7 +1386,7 @@ pub extern "C" fn nori_ios_enqueue_list(list: u64, index: i32, next: i32) {
             Err(_) => list_songs(list).map(|l| l.0),
         };
         let Some(songs) = songs else { return };
-        with_session(|s| s.enqueue(songs, next != 0));
+        with_session(|s| s.enqueue(songs, next != 0, None));
     })
 }
 
