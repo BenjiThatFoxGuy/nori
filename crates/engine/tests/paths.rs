@@ -214,7 +214,7 @@ impl common::Device for Pull {
         let asked = self.chip.as_ref().is_some_and(|c| c.0.lock().sync(now_ns));
         let Some(feed) = self.feed.as_mut() else { return asked };
         if !self.playing || (feed.available() < BLOCK && !feed.ending()) {
-            return false;
+            return asked;
         }
         let ch = feed.format().channels;
         self.block.resize(BLOCK * ch, 0.0);
@@ -2793,6 +2793,7 @@ struct Unsized {
     files: Vec<(String, Arc<Vec<u8>>)>,
     hold: usize,
     gate: Arc<common::Gate>,
+    clock: Virtual,
 }
 
 struct Trickle {
@@ -2800,12 +2801,13 @@ struct Trickle {
     at: usize,
     hold: usize,
     gate: Arc<common::Gate>,
+    clock: Virtual,
 }
 
 impl Read for Trickle {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.at >= self.hold {
-            self.gate.wait();
+            self.gate.hold(&self.clock);
         }
         let n = buf.len().min(self.file.len() - self.at);
         buf[..n].copy_from_slice(&self.file[self.at..self.at + n]);
@@ -2817,7 +2819,7 @@ impl Read for Trickle {
 impl ByteSource for Unsized {
     fn open(&self, url: &str, from: u64) -> Result<Body, nori_engine::OpenError> {
         let f = self.files.iter().find(|(u, _)| u == url).map(|(_, f)| f.clone()).ok_or("404")?;
-        Ok(Body { start: from, len: None, reader: Box::new(Trickle { file: f, at: from as usize, hold: self.hold, gate: self.gate.clone() }) })
+        Ok(Body { start: from, len: None, reader: Box::new(Trickle { file: f, at: from as usize, hold: self.hold, gate: self.gate.clone(), clock: self.clock.clone() }) })
     }
 }
 
@@ -2845,14 +2847,14 @@ fn unsized_rig(d: &Path, secs: u32, fake: Option<Fake>, settings: Settings) -> O
     let (a, b) = (mp3(d, "a", secs, 440), mp3(d, "b", secs, 660));
     let gate = Arc::new(common::Gate::default());
     let hold = a.len() * 9 / 10;
-    let server = Arc::new(Unsized { files: vec![("a".into(), Arc::new(a)), ("b".into(), Arc::new(b))], hold, gate: gate.clone() });
+    let clock = Virtual::default();
+    let server = Arc::new(Unsized { files: vec![("a".into(), Arc::new(a)), ("b".into(), Arc::new(b))], hold, gate: gate.clone(), clock: clock.clone() });
     let songs = vec![("a".to_string(), "mp3".to_string(), secs as i64 * 1000), ("b".to_string(), "mp3".to_string(), secs as i64 * 1000)];
     let queue = SharedQueue::default();
     queue.0.lock().set(songs.iter().map(|s| s.0.clone()).map(ItemKey::own).collect(), Some(0), false, 0);
     let card = Card::new();
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
-    let clock = Virtual::default();
     if let Some(f) = &fake {
         f.0.lock().clock = Some(clock.clone());
         card.pull.lock().chip = Some(f.clone());

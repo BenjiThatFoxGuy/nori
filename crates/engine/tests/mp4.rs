@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::io::{Cursor, Read};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use nori_engine::{Body, ByteSource, Cancel, Loader, OpenError};
 use parking_lot::{Condvar, Mutex};
@@ -198,7 +198,7 @@ fn mp4_plays_before_it_is_whole() {
     let source = Arc::new(Holding { song: std::fs::read(&m4a).unwrap(), each: 16 << 10, holds: Mutex::new(1), asked: Mutex::default() });
     let loader = Loader::start(source.clone(), "song".into(), [1_000, 4_000, 0, 0, 1 << 30], Some(20_000), None);
     let mut d = Demuxed::load(loader, std::thread::current(), Some("m4a"), 0, Some(20_000), false, Encoding::Pcm16, Platform::default());
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + nori_testdir::STUCK;
     wait_ready(&mut d, until, || format!("opened with its index asked for where it is: {:?}", source.asked.lock()));
     let mut ours = Vec::new();
     while d.fill() {
