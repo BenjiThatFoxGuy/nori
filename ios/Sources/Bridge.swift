@@ -327,11 +327,19 @@ final class Core {
     func retryOpen() {
         guard let name = unopened?.name else { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            let failed = Core.open()
-            DispatchQueue.main.async {
-                guard let failed else { return self.opened() }
-                self.notOpened(name, failed)
-            }
+            guard let failed = Core.open() else { return Core.tookOpen() }
+            DispatchQueue.main.async { self.notOpened(name, failed) }
+        }
+    }
+
+    /// A session opened: nori's language and look are taken from it, then the pages read it. Off the main thread.
+    static func tookOpen() {
+        let mode = SettingsPage.value("theme") ?? Theme.mode
+        let season = SettingsPage.value("season") ?? Theme.season
+        DispatchQueue.main.async {
+            let langChanged = Say.refreshLanguage()
+            if Theme.keep(mode: mode, season: season) || langChanged { (UIApplication.shared.delegate as? AppDelegate)?.restyle() }
+            Core.shared.opened()
         }
     }
 
@@ -499,14 +507,14 @@ final class Core {
         NotificationCenter.default.post(name: .noriNow, object: nil)
     }
 
-    /// Closes the open session and opens the active saved profile in its place, and the pages read it. One that
-    /// did not open shows its name and why over the pages, with Try Again; none saved, the pages say so. nil once
-    /// it opened or none is saved, else why not, worded. Blocks: off the main thread.
+    /// Closes the open session and opens the active saved profile in its place, as at a start once it does
+    /// (`tookOpen`). One that did not open shows its name and why over the pages, with Try Again; none saved,
+    /// the pages say so. nil once it opened or none is saved, else why not, worded. Blocks: off the main thread.
     @discardableResult
     static func reopen() -> String? {
         let dir = dataDirectory().path
         guard let failed = dir.withCString({ unopened(nori_ios_reopen($0)) }) else {
-            DispatchQueue.main.async { Core.shared.opened() }
+            tookOpen()
             return nil
         }
         let active = dir.withCString { takenJSON(nori_ios_active($0)) } as? [String: Any]
