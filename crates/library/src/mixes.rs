@@ -538,9 +538,10 @@ mod tests {
 
     #[test]
     fn long_queue_shuffles_fast() {
-        // Twice the songs, about twice the work: a shuffle comparing every song with every other does four times.
+        // Twice the songs and artists, about twice the work: a shuffle comparing every song, or every
+        // artist, with every other does four times.
         let work = |n: usize| {
-            let l: Vec<Song> = (0..n).map(|i| song(&i.to_string(), "t", &format!("artist {}", i % 1500), "", "", 0)).collect();
+            let l: Vec<Song> = (0..n).map(|i| song(&i.to_string(), "t", &format!("artist {}", i % (n / 3)), "", "", 0)).collect();
             LOOKED.set(0);
             let out = weighted_shuffle(l, 1);
             assert_eq!((out.len(), adjacent_artists(&out)), (n, 0));

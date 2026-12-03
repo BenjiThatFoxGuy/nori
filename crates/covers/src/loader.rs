@@ -30,7 +30,13 @@ use std::time::{Duration, Instant};
 use nori_core::covers::is_provider_cover;
 use nori_core::covers::CoverNet;
 use nori_core::transport::{FailureKind, Transport, TransportError};
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use parking_lot::{Mutex, MutexGuard};
+
+/// What idle workers wait on; in tests, the rig's ([`tests::WorkSignal`]).
+#[cfg(not(test))]
+use parking_lot::Condvar as WorkSignal;
+#[cfg(test)]
+use tests::WorkSignal;
 
 use crate::decode::{self, header, Decoder};
 use crate::disk::{DiskCache, Key};
@@ -277,7 +283,7 @@ struct Inner<P: Paint> {
     /// Covers the server answered without a picture, and when; unreachable servers are not kept.
     failures: Mutex<HashMap<Key, (Instant, Error)>>,
     jobs: Mutex<Jobs<P::Picture>>,
-    work: Condvar,
+    work: WorkSignal,
     workers: usize,
     fetches: usize,
     paint: P,
@@ -372,7 +378,7 @@ impl<P: Paint> Loader<P> {
             provider_files: Mutex::new(Lru::default()),
             failures: Mutex::new(HashMap::new()),
             jobs: Mutex::new(Jobs::default()),
-            work: Condvar::new(),
+            work: WorkSignal::new(),
             workers: config.workers.max(1),
             fetches: config.fetches.max(1),
             paint,

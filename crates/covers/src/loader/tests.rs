@@ -3,7 +3,7 @@
 //! clock stands still until the test moves it ([`pass`]).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -50,9 +50,9 @@ struct Points {
 struct Clock {
     /// Time since the loader was made.
     now: Duration,
-    /// Workers waiting on the idle clock, and how many times one started to.
-    waiting: usize,
-    armed: u64,
+    /// When each worker waiting on the idle clock times out, and how many times one began or ended.
+    deadlines: Vec<Duration>,
+    turns: u64,
 }
 
 impl Default for Rig {
@@ -76,19 +76,33 @@ impl Rig {
         self.started + self.clock.lock().now
     }
 
-    /// The loader's idle wait on this clock: woken by work or by [`pass`]; whether `idle` had passed.
-    pub(super) fn wait_idle<T>(&self, work: &Condvar, jobs: &mut MutexGuard<'_, T>, idle: Duration) -> bool {
+    /// The loader's idle wait on this clock, as `Condvar::wait_for`: woken only by work (also a wake it
+    /// missed while it looked at the clock), else timed out once [`pass`] moved the clock past `idle`,
+    /// looked at every [`LOOK`].
+    pub(super) fn wait_idle<T>(&self, work: &WorkSignal, jobs: &mut MutexGuard<'_, T>, idle: Duration) -> bool {
         let deadline = {
             let mut c = self.clock.lock();
-            c.waiting += 1;
-            c.armed += 1;
+            let deadline = c.now + idle;
+            c.deadlines.push(deadline);
+            c.turns += 1;
             self.armed.notify_all();
-            c.now + idle
+            deadline
         };
-        work.wait(jobs);
+        let timed_out = loop {
+            let missed = work.missed.load(Ordering::SeqCst);
+            if !work.cv.wait_for(jobs, LOOK).timed_out() || work.missed.load(Ordering::SeqCst) != missed {
+                break false;
+            }
+            if self.clock.lock().now >= deadline {
+                break true;
+            }
+        };
         let mut c = self.clock.lock();
-        c.waiting -= 1;
-        c.now >= deadline
+        let i = c.deadlines.iter().position(|&d| d == deadline).expect("its deadline");
+        c.deadlines.swap_remove(i);
+        c.turns += 1;
+        self.armed.notify_all();
+        timed_out
     }
 
     fn hold(&self, point: Point) {
@@ -110,29 +124,60 @@ impl Rig {
     }
 }
 
-/// Lets `by` pass on `loader`'s clock and wakes its idle workers to look.
+/// The loader's condvar for idle workers. It counts the wakes a worker on the idle clock missed while it
+/// looked at the clock: those `Condvar::wait_for` would have woken it for.
+pub(super) struct WorkSignal {
+    cv: Condvar,
+    missed: AtomicU64,
+}
+
+impl WorkSignal {
+    pub(super) fn new() -> WorkSignal {
+        WorkSignal { cv: Condvar::new(), missed: AtomicU64::new(0) }
+    }
+
+    /// A wake that finds no thread waiting was for one looking at the idle clock: the others wait for good.
+    pub(super) fn notify_one(&self) {
+        if !self.cv.notify_one() {
+            self.missed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn notify_all(&self) {
+        self.cv.notify_all();
+        self.missed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn wait<T>(&self, jobs: &mut MutexGuard<'_, T>) {
+        self.cv.wait(jobs);
+    }
+}
+
+/// How often a worker on the idle clock looks at it.
+const LOOK: Duration = Duration::from_millis(5);
+
+/// Lets `by` pass on `loader`'s clock.
 fn pass<P: Paint>(loader: &Loader<P>, by: Duration) {
     loader.inner.test.clock.lock().now += by;
-    // Under the lock, so no worker is between reading its deadline and waiting.
-    let _jobs = loader.inner.jobs.lock();
-    loader.inner.work.notify_all();
 }
 
 /// Waits until every worker waits for work, one of them on the idle clock.
 fn until_resting<P: Paint>(loader: &Loader<P>) {
+    let rig = &loader.inner.test;
     let deadline = Instant::now() + STUCK;
     loop {
-        let armed = {
+        // Workers go idle under `jobs`, the last of them arming a deadline: a change to look at again.
+        let turns = {
             let jobs = loader.inner.jobs.lock();
-            let c = loader.inner.test.clock.lock();
-            if jobs.workers > 0 && jobs.idle == jobs.workers && c.waiting > 0 {
+            let c = rig.clock.lock();
+            if jobs.workers > 0 && jobs.idle == jobs.workers && !c.deadlines.is_empty() {
                 return;
             }
-            c.armed
+            c.turns
         };
-        let mut c = loader.inner.test.clock.lock();
-        while c.armed == armed {
-            assert!(!loader.inner.test.armed.wait_until(&mut c, deadline).timed_out(), "the workers never all waited");
+        let mut c = rig.clock.lock();
+        while c.turns == turns {
+            assert!(!rig.armed.wait_until(&mut c, deadline).timed_out(), "the workers never all waited");
         }
     }
 }
@@ -283,7 +328,7 @@ fn dropped_tickets() {
     let loader = Loader::new(config(None, 1), CoverNet::over(server.clone()));
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
-    // The single worker is held on `a`; `b` is queued and cancelled.
+    // The single fetch thread is held on `a`; `b` is queued and cancelled.
     let first = loader.request("http://s/a", 8, 8, move |r| tx.send(r).unwrap());
     server.wait_calls(1);
     let second = loader.request("http://s/b", 8, 8, move |r| tx2.send(r).unwrap());
@@ -829,7 +874,7 @@ fn a_worker_handing_over_a_cover_takes_the_next_one() {
     handed.0.send(()).unwrap();
     // The next cover is fetched and queued while its worker is held on its way back.
     rig.until(Point::Fetched, 2);
-    assert_eq!(rig.points.lock().reached[Point::Handed as usize], 2, "held after handing over the next cover");
+    rig.until(Point::Handed, 2);
     assert_eq!(loader.inner.jobs.lock().workers, 1, "a second worker was hired");
     rig.open();
     assert_eq!(rx.recv_timeout(STUCK).expect("the next cover"), first);
