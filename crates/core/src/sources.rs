@@ -181,6 +181,7 @@ fn lists(read: &Read) -> bool {
             | Read::SongPage { .. }
             | Read::RandomSongs { .. }
             | Read::SongsByGenre { .. }
+            | Read::Ping
     )
 }
 
@@ -495,6 +496,31 @@ impl Client {
     /// asks each in turn, and one that left meanwhile is asked nothing more.
     fn still_in(&self, id: Option<&str>) -> bool {
         id.is_none_or(|id| self.core.still_has(id))
+    }
+
+    /// A group's members' changes their servers have not taken, together.
+    pub(crate) fn members_unsent(&self) -> NetResult<crate::client::Unsent> {
+        let mut all = crate::client::Unsent::default();
+        for (_, c) in self.core.others() {
+            let u = c.unsent()?;
+            (all.waiting, all.dropped) = (all.waiting + u.waiting, all.dropped + u.dropped);
+        }
+        Ok(all)
+    }
+
+    /// Each member of a group replays the changes it queued while its server could not be reached; the
+    /// first failure once all were tried.
+    /// Boxed: a member's flush is the same function as the group's.
+    pub(crate) fn members_flushed(&self) -> futures_util::future::BoxFuture<'_, NetResult<()>> {
+        Box::pin(async move {
+            let mut failed = None;
+            for (_, c) in self.core.others() {
+                if let Err(e) = c.flush_pending().await {
+                    failed.get_or_insert(e);
+                }
+            }
+            failed.map_or(Ok(()), Err)
+        })
     }
 
     /// The other sources a list read asks besides the profile's own; none for a profile of one source,
@@ -1381,6 +1407,39 @@ mod tests {
             let list = crate::settings::servers_removed(crate::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, "b".into());
             crate::settings::StoredPrefs { servers: list.servers, ..p.clone() }
         }).expect("removed");
+    }
+
+    /// A group reaches its members' servers: its ping answers when one of theirs does, and its flush
+    /// replays the changes each member queued while away.
+    #[test]
+    fn a_group_pings_and_flushes_through_its_members() {
+        let (_dir, g, a, b) = saved_group();
+        assert!(block(g.read_now(Read::Ping)).is_err(), "no member answers");
+        b.answer(crate::client::tests::OK);
+        assert!(block(g.read_now(Read::Ping)).is_ok(), "one member answers");
+        g.core.source("a").unwrap().core.pending_add("star", &[("id".into(), "s1".into())]).unwrap();
+        assert_eq!(g.unsent().unwrap().waiting, 1, "a member's change waiting");
+        a.answer(crate::client::tests::OK);
+        block(g.flush_pending()).unwrap();
+        assert!(a.asked().iter().any(|u| u.contains("/rest/star")), "a was sent its change: {:?}", a.asked());
+        assert_eq!(g.unsent().unwrap().waiting, 0);
+    }
+
+    /// A group's offline bridge asks the server of the parked song's member whether it is back, not
+    /// another member's.
+    #[test]
+    fn a_groups_bridge_waits_for_the_parked_songs_member() {
+        let (_dir, g, a, b) = saved_group();
+        let key = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() };
+        let s = &g.core.session;
+        s.set(vec![key("a", "1"), key("a", "2")], Some(0), false, None);
+        s.edit_splice(|p| p.bridge(vec![key("b", "dl")]), vec![]);
+        assert_eq!(s.bridge_state().parked, Some(key("a", "1")));
+        b.answer(crate::client::tests::OK);
+        assert!(block(g.bridge_network_changed()).is_none(), "a is still gone");
+        assert!(a.asked().iter().any(|u| u.contains("/rest/ping")), "a asked: {:?}", a.asked());
+        a.answer(crate::client::tests::OK);
+        assert!(block(g.bridge_network_changed()).is_some(), "a is back");
     }
 
     /// A queue saved with a member's songs restores without them once that member is removed: the place

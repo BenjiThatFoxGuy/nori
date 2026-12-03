@@ -48,7 +48,7 @@ pub struct Client {
 }
 
 /// Changes made here the server has not taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Unsent {
     /// Queued until the server takes them.
