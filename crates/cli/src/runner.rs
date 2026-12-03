@@ -1,6 +1,7 @@
 //! The event loop: terminal input, engine events and worker results arrive on one channel; the screen
 //! is drawn only after something arrived or a timer (`App::next_wake`) fired. Idle, it blocks.
 
+use crate::i18n_gen::tr;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 
@@ -640,7 +641,7 @@ impl Runner {
             Msg::Overridden => prefs_changed(app),
             // The plugin installed is shown, and asked to be turned on, from its card.
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
-            Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::BACKUP_SAVED.into()), r.is_err()),
+            Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),
             Msg::Restored(Ok(r)) => {
                 let said = crate::text::restored(r);
                 match (&self.session, r.settings.prefs.active_server()) {
@@ -708,7 +709,7 @@ impl Runner {
             }
             // The guest profile opens in place of the user's own, which opens again on leaving.
             Msg::Joined(Ok(pass)) => {
-                let guest = nori_host::jam_joined(&self.root.app.settings, pass.clone(), crate::text::JAM_GUEST);
+                let guest = nori_host::jam_joined(&self.root.app.settings, pass.clone(), crate::text::jam_guest());
                 prefs_changed(app);
                 return self.open(app, guest, None, View::Home);
             }
@@ -906,8 +907,8 @@ impl Runner {
                 self.root.app.settings.keep_app_value(own::DEVICE, name.clone());
                 app.settings.own.device = name.clone();
                 app.settings.invalidate();
-                let said = if name.is_empty() { "the system default".to_string() } else { name };
-                app.say(format!("Output device: {said}, from the next start"), false);
+                let said = if name.is_empty() { tr("the system default").to_string() } else { name };
+                app.say(tr("Output device: {name}, from the next start").replace("{name}", &said), false);
                 return;
             }
             Cmd::Paint(on) => {
@@ -930,7 +931,7 @@ impl Runner {
                     self.art = None;
                     self.tickets.clear();
                 }
-                app.say(if on { "Covers on (from the next song; restart to fetch covers again)" } else { "Covers off" }, false);
+                app.say(if on { tr("Covers on (from the next song; restart to fetch covers again)") } else { tr("Covers off") }, false);
                 return;
             }
             Cmd::OfferSignIn => {
@@ -962,7 +963,7 @@ impl Runner {
                         return;
                     };
                     let (h, tx) = ((**s).clone(), self.tx.clone());
-                    let title = format!("Sign in to {}", crate::text::provider_of(&app.settings.own.kinds, kind).name);
+                    let title = crate::text::provider_sign_in(&crate::text::provider_of(&app.settings.own.kinds, kind).name);
                     let proxy = app.prefs.active_server().and_then(|p| p.proxy.clone());
                     let opened = nori_sign_in_window::SignInWindow::open(app.settings.own.kinds.clone(), kind.clone(), title, start, proxy, move |id, result| {
                         let result = result.map(|cookies| cookies.map(|cookies| h.account().sign_in(cookies)));
@@ -1315,8 +1316,8 @@ impl Runner {
                     }
                 });
             }
-            Cmd::CopyLink(text) => copy(app, text, crate::text::LINK_COPIED),
-            Cmd::CopyCode(text) => copy(app, text, crate::text::CODE_COPIED),
+            Cmd::CopyLink(text) => copy(app, text, crate::text::link_copied()),
+            Cmd::CopyCode(text) => copy(app, text, crate::text::code_copied()),
             Cmd::CheckUpdate => s.update_check(true),
             Cmd::SupportGive(choice) => {
                 let (client, tx) = (s.account().client().clone(), self.tx.clone());

@@ -2,6 +2,7 @@
 //! tests without a server, sound card or terminal. The window has tabs along the top, a page and a player
 //! bar; the full player replaces the page with its song and a panel, and [`Focus`] says which has the keys.
 
+use crate::i18n_gen::tr;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -68,20 +69,20 @@ pub const GO: [View; 9] = [View::Home, View::Albums, View::Artists, View::Songs,
 impl View {
     pub fn name(self) -> &'static str {
         match self {
-            View::Search => "Search",
-            View::Home | View::Login => "Home",
-            View::Albums => "Albums",
-            View::Artists => "Artists",
-            View::Songs => "Songs",
-            View::Playlists => "Playlists",
-            View::Genres => "Genres",
-            View::Favorites => "Favorites",
-            View::History => "History",
-            View::Stats => "Listening",
-            View::Downloads => "Downloads",
-            View::Equalizer => "Equalizer",
-            View::Settings => "Settings",
-            View::Support => crate::text::SUPPORT_TITLE,
+            View::Search => tr("Search"),
+            View::Home | View::Login => tr("Home"),
+            View::Albums => tr("Albums"),
+            View::Artists => tr("Artists"),
+            View::Songs => tr("Songs"),
+            View::Playlists => tr("Playlists"),
+            View::Genres => tr("Genres"),
+            View::Favorites => tr("Favorites"),
+            View::History => tr("History"),
+            View::Stats => tr("Listening"),
+            View::Downloads => tr("Downloads"),
+            View::Equalizer => tr("Equalizer"),
+            View::Settings => tr("Settings"),
+            View::Support => crate::text::support_title(),
         }
     }
 }
@@ -687,7 +688,7 @@ impl Home {
     /// A shelf's title and entries; For you's are the mixes.
     pub fn shelf(&self, at: ShelfAt) -> Option<(String, Vec<Item>)> {
         match at {
-            ShelfAt::ForYou => Some((crate::text::FOR_YOU.to_string(), self.mixes.iter().cloned().map(Item::Mix).collect())),
+            ShelfAt::ForYou => Some((crate::text::for_you().to_string(), self.mixes.iter().cloned().map(Item::Mix).collect())),
             ShelfAt::Row(i) => self.rows.get(i)?.as_ref().map(|s| (s.title.clone(), s.items.clone())),
         }
     }
@@ -1209,12 +1210,12 @@ fn preview_sheet(p: nori_plugins::PluginPreview, turns_on: bool, repos: &[nori_p
     let mut lines: Vec<String> = c.about.iter().cloned().collect();
     lines.extend([crate::text::plugin_is(&c.points, !c.overrides.is_empty()), crate::text::plugin_reach(c)].into_iter().filter(|l| !l.is_empty()));
     if c.bluetooth {
-        lines.push(crate::text::REACHES_BLUETOOTH.into());
+        lines.push(crate::text::reaches_bluetooth().into());
     }
     lines.extend(p.repo.as_deref().map(|url| crate::text::from_repo(url, repos)));
-    lines.extend(p.key.is_none().then(|| crate::text::UNSIGNED.to_string()));
-    lines.extend(turns_on.then(|| crate::text::INSTALLED_ON.to_string()));
-    Overlay::Confirm { link: None, title: crate::text::install_version(&c.name, &c.version), lines, yes: crate::text::INSTALL.into(), cmd: Box::new(Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p)))) }
+    lines.extend(p.key.is_none().then(|| crate::text::unsigned().to_string()));
+    lines.extend(turns_on.then(|| crate::text::installed_on().to_string()));
+    Overlay::Confirm { link: None, title: crate::text::install_version(&c.name, &c.version), lines, yes: crate::text::install().into(), cmd: Box::new(Cmd::Plugin(PluginCmd::InstallPreview(Box::new(p)))) }
 }
 
 /// What the enabled plugins add to the screens, as last read.
@@ -1384,7 +1385,7 @@ impl Devices {
         let j = self.jam.as_ref()?;
         let n = self.listeners().len();
         if self.controls.is_some_and(|c| c.paused_here) {
-            return Some(crate::text::JAM_PAUSED_HERE.to_string());
+            return Some(crate::text::jam_paused_here().to_string());
         }
         Some(if j.hosting { crate::text::jam_strip(n) } else { crate::text::jam_guest_strip(self.host(), n) })
     }
@@ -2331,7 +2332,7 @@ impl App {
             return self.close_full();
         }
         if p == Panel::Devices && !self.devices.shown() {
-            return self.say(crate::text::REMOTE_OFF, false);
+            return self.say(crate::text::remote_off(), false);
         }
         self.panel = p;
         self.open_full();
@@ -2499,7 +2500,7 @@ impl App {
             Msg::Starred => {}
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
-                self.overlay = Some(Overlay::Confirm { link: None, title, lines, yes: crate::text::ANALYZE.into(), cmd: Box::new(Cmd::AnalyseDownloads) });
+                self.overlay = Some(Overlay::Confirm { link: None, title, lines, yes: crate::text::analyze().into(), cmd: Box::new(Cmd::AnalyseDownloads) });
             }
             // The runner read the devices into `devices`, and the settings in effect.
             Msg::Remote | Msg::Overridden => {}
@@ -2581,7 +2582,7 @@ impl App {
             }
             Msg::Installed(Ok(id)) => {
                 self.settings.got();
-                self.say(crate::text::PLUGIN_INSTALLED, false);
+                self.say(crate::text::plugin_installed(), false);
                 if self.settings.alone.offer() == Some(id.as_str()) {
                     while self.settings.leave() {}
                     self.plugins_left();
@@ -2639,10 +2640,10 @@ impl App {
             }
             Event::Buffering(on) => self.now.buffering = on,
             Event::Output { name } => {
-                self.say(format!("Playing on {name}"), false);
+                self.say(tr("Playing on {name}").replace("{name}", &name), false);
                 self.output = name;
             }
-            Event::Title(t) => self.say(format!("On air: {t}"), false),
+            Event::Title(t) => self.say(tr("On air: {title}").replace("{title}", &t), false),
             Event::Mixing(on) => self.now.mixing = on,
             Event::MixOut(m) => self.now.mix_out = m,
             // How a jam's host is followed is the core's jam controls' to show.
@@ -2757,9 +2758,9 @@ impl App {
                     Ok(Data::PlaylistChoices(choices)) => {
                         let (prefs, kinds) = (&self.prefs, &self.settings.own.kinds);
                         let named = |source: &Option<String>| crate::text::source_name(prefs, kinds, source);
-                        let mut options = vec![(crate::text::NEW_PLAYLIST.into(), String::new())];
+                        let mut options = vec![(crate::text::new_playlist().into(), String::new())];
                         options.extend(choices.iter().enumerate().map(|(i, c)| (crate::text::playlist_choice(c, asked.len(), named), i.to_string())));
-                        self.overlay = Some(Overlay::Picker { title: crate::text::ADD_TO_PLAYLIST.into(), options, sel: Sel::default(), target: Target::Playlist { songs: asked, choices } });
+                        self.overlay = Some(Overlay::Picker { title: crate::text::add_to_playlist().into(), options, sel: Sel::default(), target: Target::Playlist { songs: asked, choices } });
                     }
                     Err(e) => {
                         self.overlay = None;
@@ -3960,7 +3961,7 @@ impl App {
                     let link = text.trim().to_string();
                     self.cmds.push(Cmd::JoinJam(link));
                 }
-                KeyCode::Enter => *error = Some(crate::text::NOT_AN_INVITE.into()),
+                KeyCode::Enter => *error = Some(crate::text::not_an_invite().into()),
                 KeyCode::Esc => self.overlay = None,
                 KeyCode::Backspace => {
                     text.pop();
@@ -4035,7 +4036,7 @@ impl App {
                         Target::SupportOther => self.support.typed(typed),
                         Target::BackupFile { restore } if !typed.trim().is_empty() => {
                             let target = Target::BackupPassword { restore, path: typed.trim().to_string() };
-                            self.overlay = Some(Overlay::Input { title: crate::text::BACKUP_PASSWORD.into(), text: String::new(), secret: true, target });
+                            self.overlay = Some(Overlay::Input { title: crate::text::backup_password().into(), text: String::new(), secret: true, target });
                         }
                         t => self.cmds.extend(t.cmd(typed)),
                     }
@@ -4100,7 +4101,7 @@ impl App {
             Action::Mouse => {
                 self.mouse = !self.mouse;
                 self.cmds.push(Cmd::Mouse(self.mouse));
-                self.say(if self.mouse { "Mouse on" } else { "Mouse off: the terminal selects text" }, false);
+                self.say(if self.mouse { tr("Mouse on") } else { tr("Mouse off: the terminal selects text") }, false);
             }
             Action::Images => {
                 self.images = !self.images;
@@ -4111,7 +4112,7 @@ impl App {
                 self.pressed(Button::Shuffle);
                 let on = !self.queue_shuffled();
                 self.cmds.push(Cmd::Shuffle(on));
-                self.say(if on { "Shuffle on" } else { "Shuffle off" }, false);
+                self.say(if on { tr("Shuffle on") } else { tr("Shuffle off") }, false);
             }
             Action::Repeat => {
                 self.pressed(Button::Repeat);
@@ -4150,7 +4151,7 @@ impl App {
                     };
                     let ms = l.clock.nudge(dir);
                     self.lyrics_wake = Some(now);
-                    self.say(if ms == 0 { "Lyrics on their own timing".to_string() } else { format!("Lyrics {}", crate::text::nudge(ms)) }, false);
+                    self.say(if ms == 0 { tr("Lyrics on their own timing").to_string() } else { tr("Lyrics {nudge}").replace("{nudge}", &crate::text::nudge(ms)) }, false);
                 }
             }
             Action::GroupBack | Action::GroupOn if self.on_settings() && !self.settings.deep() => {
@@ -4847,35 +4848,35 @@ impl App {
             return;
         };
         if facets.is_empty() && filter.is_empty() {
-            self.say(crate::text::NO_METADATA_FILTERS, false);
+            self.say(crate::text::no_metadata_filters(), false);
             return;
         }
         let mut options = Vec::new();
-        let row = |name: &str, current: Option<String>| format!("{name} · {}", current.unwrap_or_else(|| crate::text::ANY.into()));
+        let row = |name: &str, current: Option<String>| format!("{name} · {}", current.unwrap_or_else(|| crate::text::any().into()));
         if !facets.genres.is_empty() || filter.genre.is_some() {
-            options.push((row("Genre", filter.genre.clone()), "genre".into()));
+            options.push((row(tr("Genre"), filter.genre.clone()), "genre".into()));
         }
         if !facets.years.is_empty() || filter.year_from > 0 {
             let cur = (filter.year_from > 0).then(|| filter.year_from.to_string());
-            options.push((row("Year", cur), "year".into()));
+            options.push((row(tr("Year"), cur), "year".into()));
         }
         if !facets.groupings.is_empty() || filter.grouping.is_some() {
-            options.push((row("Grouping", filter.grouping.clone()), "grouping".into()));
+            options.push((row(tr("Grouping"), filter.grouping.clone()), "grouping".into()));
         }
         if !facets.moods.is_empty() || filter.mood.is_some() {
-            options.push((row("Mood", filter.mood.clone()), "mood".into()));
+            options.push((row(tr("Mood"), filter.mood.clone()), "mood".into()));
         }
         if albums && (!facets.release_types.is_empty() || filter.release_type.is_some()) {
-            options.push((row("Release type", filter.release_type.clone()), "release_type".into()));
+            options.push((row(tr("Release type"), filter.release_type.clone()), "release_type".into()));
         }
         if albums && (facets.has_compilations || filter.compilation.is_some()) {
-            let cur = filter.compilation.map(|c| if c { crate::text::COMPILATIONS } else { crate::text::NOT_COMPILATIONS }.into());
-            options.push((row("Compilation", cur), "compilation".into()));
+            let cur = filter.compilation.map(|c| if c { crate::text::compilations() } else { crate::text::not_compilations() }.into());
+            options.push((row(tr("Compilation"), cur), "compilation".into()));
         }
         if !filter.is_empty() {
-            options.push((crate::text::CLEAR_FILTERS.into(), "clear".into()));
+            options.push((crate::text::clear_filters().into(), "clear".into()));
         }
-        let title = if albums { crate::text::FILTER_ALBUMS } else { crate::text::FILTER_SONGS }.into();
+        let title = if albums { crate::text::filter_albums() } else { crate::text::filter_songs() }.into();
         self.overlay = Some(Overlay::Picker { title, options, sel: Sel::default(), target: Target::FilterMenu { albums } });
     }
 
@@ -4890,12 +4891,12 @@ impl App {
             return None;
         }
         let (field, title) = match value {
-            "genre" => (FilterField::Genre, "Genre"),
-            "year" => (FilterField::Year, "Year"),
-            "grouping" => (FilterField::Grouping, "Grouping"),
-            "mood" => (FilterField::Mood, "Mood"),
-            "release_type" => (FilterField::ReleaseType, "Release type"),
-            "compilation" => (FilterField::Compilation, "Compilation"),
+            "genre" => (FilterField::Genre, tr("Genre")),
+            "year" => (FilterField::Year, tr("Year")),
+            "grouping" => (FilterField::Grouping, tr("Grouping")),
+            "mood" => (FilterField::Mood, tr("Mood")),
+            "release_type" => (FilterField::ReleaseType, tr("Release type")),
+            "compilation" => (FilterField::Compilation, tr("Compilation")),
             _ => return None,
         };
         let (facets, filter) = if albums {
@@ -4903,7 +4904,7 @@ impl App {
         } else {
             (self.library.songs_facets.as_ref()?, &self.library.songs_filter)
         };
-        let mut options = vec![(crate::text::ANY.to_string(), String::new())];
+        let mut options = vec![(crate::text::any().to_string(), String::new())];
         let current = match field {
             FilterField::Genre => {
                 options.extend(facets.genres.iter().cloned().map(|v| (v.clone(), v)));
@@ -4926,8 +4927,8 @@ impl App {
                 filter.release_type.clone().unwrap_or_default()
             }
             FilterField::Compilation => {
-                options.push((crate::text::COMPILATIONS.into(), "1".into()));
-                options.push((crate::text::NOT_COMPILATIONS.into(), "0".into()));
+                options.push((crate::text::compilations().into(), "1".into()));
+                options.push((crate::text::not_compilations().into(), "0".into()));
                 match filter.compilation {
                     Some(true) => "1".into(),
                     Some(false) => "0".into(),
@@ -5329,7 +5330,7 @@ impl App {
 
     /// The note under a provider's song asked for, in the lines the queue panel has room for.
     pub fn downloads_note(&self) -> Vec<String> {
-        crate::ui::wrap(crate::text::JAM_DOWNLOADS, (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
+        crate::ui::wrap(crate::text::jam_downloads(), (self.shown.panel_w as usize).saturating_sub(QUEUE_NOTE_INDENT + 1).max(12))
     }
 
     /// Why this guest, having asked to listen along, does not, in the lines the queue panel has room for.
@@ -5349,7 +5350,7 @@ impl App {
 
     fn queue_move(&mut self, down: bool) {
         if self.queue_shuffled() {
-            self.say("Turn shuffle off to move songs", false);
+            self.say(tr("Turn shuffle off to move songs"), false);
             return;
         }
         let Some(from) = self.queue_selected_index() else { return };
@@ -5440,8 +5441,8 @@ impl App {
     /// Asks before forgetting paired device `i`.
     fn forget_asked(&mut self, i: usize) {
         let Some(d) = self.devices.paired.get(i) else { return };
-        let lines = vec![crate::text::FORGET_HOW.into()];
-        self.overlay = Some(Overlay::Confirm { link: None, title: crate::text::forget_title(&d.name), lines, yes: crate::text::FORGET.into(), cmd: Box::new(Cmd::Forget(d.id.clone())) });
+        let lines = vec![crate::text::forget_how().into()];
+        self.overlay = Some(Overlay::Confirm { link: None, title: crate::text::forget_title(&d.name), lines, yes: crate::text::forget().into(), cmd: Box::new(Cmd::Forget(d.id.clone())) });
     }
 
     /// The account sheet's code step: a new code asked for, to be shown and checked.
@@ -5490,7 +5491,7 @@ impl App {
         } else if self.devices.jam_start == Some(JamStart::Offered) {
             self.cmds.push(Cmd::JamStart);
         } else {
-            self.say(if self.devices.jam_start == Some(JamStart::Unsupported) { crate::text::JAM_UNSUPPORTED } else { crate::text::JAMS_OFF }, false);
+            self.say(if self.devices.jam_start == Some(JamStart::Unsupported) { crate::text::jam_unsupported() } else { crate::text::jams_off() }, false);
         }
     }
 
@@ -5639,7 +5640,7 @@ impl App {
         match rows.get(self.eq_sel.at) {
             Some(crate::settings_view::EqRow::Presets) => {
                 let options = nori_core::dsp::eq_presets().iter().enumerate().map(|(i, p)| (crate::text::preset(p.kind).to_string(), i.to_string())).collect();
-                self.overlay = Some(Overlay::Picker { title: "Presets".into(), options, sel: Sel::default(), target: Target::Preset });
+                self.overlay = Some(Overlay::Picker { title: tr("Presets").into(), options, sel: Sel::default(), target: Target::Preset });
             }
             Some(row) => {
                 if let Some(c) = row.open(&self.prefs) {
@@ -5957,7 +5958,7 @@ impl Downloads {
     /// Downloads page rows.
     pub fn rows(&self) -> Vec<DownloadRow<'_>> {
         let mut out = Vec::new();
-        for (title, list, failures) in [("Downloading", &self.active, None), ("Waiting", &self.queued, None), ("Failed", &self.failed, Some(&self.failures)), ("Songs", &self.stored.songs, None)] {
+        for (title, list, failures) in [(tr("Downloading"), &self.active, None), (tr("Waiting"), &self.queued, None), (tr("Failed"), &self.failed, Some(&self.failures)), (tr("Songs"), &self.stored.songs, None)] {
             if list.is_empty() {
                 continue;
             }
@@ -5968,7 +5969,7 @@ impl Downloads {
             }
         }
         if !self.stored.albums.is_empty() {
-            out.push(DownloadRow::Header(format!("Albums ({})", self.stored.albums.len())));
+            out.push(DownloadRow::Header(format!("{} ({})", tr("Albums"), self.stored.albums.len())));
             out.extend(self.stored.albums.iter().map(DownloadRow::Album));
         }
         out

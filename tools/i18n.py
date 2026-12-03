@@ -42,7 +42,8 @@ ANDROID_XMLS = [
 ]
 
 RUST_TR_RE = re.compile(r'\btr\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
-SLINT_TR_RE = re.compile(r'\bL10n\.t\(\s*"((?:[^"\\]|\\.)*)"\s*\)')
+# `L10n.t("…")`, and `L10n.f("…", value)` for a sentence around one value.
+SLINT_TR_RE = re.compile(r'\bL10n\.[tf]\(\s*"((?:[^"\\]|\\.)*)"\s*[,)]')
 WEB_T_RE = re.compile(r'\btf?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
 SWIFT_L_RE = re.compile(r'\bLF?\(\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\))')
 PLURAL_CALL_RE = re.compile(
@@ -556,11 +557,10 @@ def build_outputs() -> tuple[dict[Path, str], list[str]]:
             if content:
                 outputs[dst_fn(lang)] = content
 
-    # Desktop & CLI generated Rust tables
-    desk_keys = scan_code_keys(desktop_sources(), RUST_TR_RE) | scan_code_keys(desktop_slint_sources(), SLINT_TR_RE)
-    cli_keys = scan_code_keys(cli_sources(), RUST_TR_RE)
-    outputs[ROOT / "crates/desktop/src/i18n_gen.rs"] = render_rust_table(locales, desk_keys or None)
-    outputs[ROOT / "crates/cli/src/i18n_gen.rs"] = render_rust_table(locales, cli_keys or None)
+    # Desktop & CLI generated Rust tables: the whole catalog, as words reach `tr` through constants and
+    # tables too (`tr(name)`), which no scan of `tr("…")` finds.
+    outputs[ROOT / "crates/desktop/src/i18n_gen.rs"] = render_rust_table(locales, None)
+    outputs[ROOT / "crates/cli/src/i18n_gen.rs"] = render_rust_table(locales, None)
 
     # Web lazy locale JSON bundles
     web_keys = web_word_literals()
