@@ -98,6 +98,8 @@
     <string name="untitled">Sin título</string>
     <string name="library_your_albums">Tus discos</string>
     <string name="library_your_playlists">Sus listas</string>
+    <string name="my_playlists">Mis listas</string>
+    <string name="shared_playlists">Listas compartidas</string>
     <string name="smart_playlists">Listas inteligentes</string>
     <string name="shuffle_songs">Mezclar canciones</string>
     <string name="shuffle_albums">Mezclar álbumes</string>

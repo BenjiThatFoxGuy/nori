@@ -289,6 +289,7 @@
 "Move down" = "Muévete.";
 "Move up" = "Muévanse.";
 "MusicBrainz" = "MusicBrainz";
+"My playlists" = "Mis listas";
 "Name" = "Nombre";
 "Name: value" = "Nombre: valor";
 "Narrower" = "Más estrecho";
@@ -420,6 +421,7 @@
 "Server not found. Check the address." = "No se encuentra el servidor. Comprueba la dirección.";
 "Settings" = "Ajustes";
 "Share link" = "Enlace compartido";
+"Shared playlists" = "Listas compartidas";
 "Shared secret" = "Secreto compartido";
 "Show translations" = "Mostrar traducciones";
 "Shuffle" = "Aleatorio";

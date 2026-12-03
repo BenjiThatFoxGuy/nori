@@ -102,6 +102,8 @@
     <string name="untitled">Bez tytułu</string>
     <string name="library_your_albums">Twoje albumy</string>
     <string name="library_your_playlists">Twoje playlisty</string>
+    <string name="my_playlists">Moje playlisty</string>
+    <string name="shared_playlists">Udostępnione playlisty</string>
     <string name="smart_playlists">Inteligentne playlisty</string>
     <string name="shuffle_songs">Losuj utwory</string>
     <string name="shuffle_albums">Losuj albumy</string>
