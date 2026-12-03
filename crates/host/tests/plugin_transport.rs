@@ -9,7 +9,7 @@ use nori_core::providers::Kinds;
 use nori_core::settings::{SavedServer, ServerKind, StoredPrefs};
 use nori_core::settings_store::Settings;
 use nori_core::transport::{block_on, Exchange, Network, Transport, TransportError, TransportResponse};
-use nori_core::Core;
+use nori_core::{Core, Keyed, OriginKind, PageOrigin};
 use nori_plugins::testing::{fixture, FIXTURE};
 
 /// A profile's connections: each URL asked through them, answered empty.
@@ -143,4 +143,31 @@ fn each_member_of_a_group_is_served_as_its_own_account() {
     let second = "https://allowed.example/second";
     assert_eq!((a_net.heard(second), b_net.heard(second), open.heard(second)), (true, false, false), "over the member's own connections");
 }
+
+/// A member's long playlist played while its first part shows: the group's queue takes the rest of it,
+/// from that member, once it comes.
+#[test]
+fn a_members_playlist_played_while_it_comes_follows_on() {
+    let r = rig("plugin-transport-follow");
+    let (a, b) = (plugin_profile("a"), plugin_profile("b"));
+    let group = SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["a".into(), "b".into()], ..Default::default() };
+    r.settings.put(StoredPrefs { servers: vec![a.clone(), b.clone(), group.clone()], active_server_id: "g".into(), ..r.settings.current().unwrap() });
+    let net = Arc::new(Connections::default());
+    let session = r.client(&group, net.clone());
+    r.kinds.set_transport(net.clone());
+    session.core().open_source(r.path.clone(), a, net.clone(), Default::default()).unwrap();
+    session.core().open_source(r.path.clone(), b, net, Default::default()).unwrap();
+    let origin = PageOrigin::of(OriginKind::Playlist, "test-long", Some("a".into()));
+    let queue = &session.core().session;
+    let mut started = false;
+    block_on(session.clone().read_each_in(Some("a".into()), Read::PlaylistById { id: "test-long".into() }, |p| {
+        if let (false, Page::PlaylistPage { v }) = (started, &p) {
+            started = true;
+            queue.set(v.songs.iter().map(Keyed::key).collect(), Some(0), false, Some(origin.clone()));
+        }
+    }))
+    .unwrap();
+    assert!(block_on(session.queue_follow()).is_some(), "the rest joins");
+    let ids = queue.playlist(|p| p.ids().to_vec());
+    assert_eq!(ids.iter().map(|k| (k.source.as_deref(), k.id.as_str())).collect::<Vec<_>>(), [(Some("a"), "test-first"), (Some("a"), "test-second"), (Some("a"), "test-third")]);
 }

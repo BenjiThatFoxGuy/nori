@@ -337,9 +337,9 @@ pub trait PageShown: Send + Sync {
 }
 
 /// The page a queue started from `read`'s songs comes from, while they may still be coming.
-fn listed_origin(read: &Read) -> Option<crate::PageOrigin> {
+fn listed_origin(read: &Read, source: Option<&str>) -> Option<crate::PageOrigin> {
     match read {
-        Read::PlaylistById { id } => Some(crate::PageOrigin::new(crate::OriginKind::Playlist, id.clone())),
+        Read::PlaylistById { id } => Some(crate::PageOrigin::of(crate::OriginKind::Playlist, id.clone(), source.map(String::from))),
         _ => None,
     }
 }
@@ -388,7 +388,13 @@ impl Client {
     }
 
     /// [`Client::read_cached`] with a closure.
-    pub async fn read_each(&self, read: Read, mut each: impl FnMut(Page)) -> NetResult<()> {
+    pub async fn read_each(&self, read: Read, each: impl FnMut(Page)) -> NetResult<()> {
+        self.read_each_for(read, &self.core.session, None, each).await
+    }
+
+    /// [`Client::read_each`] of a page queues of `plays` start from: what of it came so far is told to
+    /// that queue, the page named as `source`'s (a group's member's).
+    pub(crate) async fn read_each_for(&self, read: Read, plays: &nori_queue::Session, source: Option<&str>, mut each: impl FnMut(Page)) -> NetResult<()> {
         let others = self.others_for(&read);
         if !others.is_empty() {
             return self.read_each_merged(read, others, each).await;
@@ -411,9 +417,9 @@ impl Client {
             match futures_util::future::select(refresh.as_mut(), came.next()).await {
                 Either::Left((answer, _)) => break answer,
                 Either::Right((Some(mut part), _)) => {
-                    if let (Some(origin), Page::PlaylistPage { v }) = (listed_origin(&read), &mut part) {
+                    if let (Some(origin), Page::PlaylistPage { v }) = (listed_origin(&read, source), &mut part) {
                         v.filling = true;
-                        self.core.session.page_listed(origin, Listed::Partly);
+                        plays.page_listed(origin, Listed::Partly);
                         parted = true;
                     }
                     each(self.overlaid(&read, part))
@@ -421,8 +427,8 @@ impl Client {
                 Either::Right((None, _)) => break refresh.await,
             }
         };
-        if let (true, Some(origin), Ok(Some(Page::PlaylistPage { v }))) = (parted, listed_origin(&read), &answer) {
-            self.core.session.page_listed(origin, Listed::Whole(v.songs.len()));
+        if let (true, Some(origin), Ok(Some(Page::PlaylistPage { v }))) = (parted, listed_origin(&read, source), &answer) {
+            plays.page_listed(origin, Listed::Whole(v.songs.len()));
         }
         if let Some(p) = answer? {
             each(p);

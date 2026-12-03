@@ -613,7 +613,7 @@ impl Client {
         match source {
             None if lists(&read) => self.read_each(read, each).await,
             None => self.in_source(&None)?.read_each(read, each).await,
-            Some(id) => self.in_source(&Some(id.clone()))?.read_each(read, |p| each(stamped(p, &id))).await,
+            Some(id) => self.in_source(&Some(id.clone()))?.read_each_for(read, &self.core.session, Some(&id), |p| each(stamped(p, &id))).await,
         }
     }
 }
