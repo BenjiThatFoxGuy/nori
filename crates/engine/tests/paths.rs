@@ -19,6 +19,7 @@ use nori_player::dsp::Band;
 use nori_player::types::EqKind;
 use nori_player::engine::{Host, Plan};
 use nori_player::automix::analysis::Analyzer;
+use nori_player::decode::{Fault, Platform, PlatformAac, PlatformDecoder};
 use nori_player::pipeline::{App, Sound};
 use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
 use nori_player::queue::{OnError, PlaybackError};
@@ -782,12 +783,16 @@ impl Rig {
 
     /// [`Rig::new`] with album memberships (id, album, track).
     fn albums(server: Arc<Server>, songs: Vec<(String, String, i64)>, albums: Vec<(String, String, i32)>, app: impl App + Send + 'static, fake: Option<Fake>, settings: Settings) -> Rig {
+        Rig::on(server, songs, albums, app, fake, Config { memory_mb: 256, settings, ..Config::default() })
+    }
+
+    /// [`Rig::albums`] with the engine's whole config.
+    fn on(server: Arc<Server>, songs: Vec<(String, String, i64)>, albums: Vec<(String, String, i32)>, app: impl App + Send + 'static, fake: Option<Fake>, config: Config) -> Rig {
         let queue = SharedQueue::default();
         queue.0.lock().set(songs.iter().map(|s| s.0.clone()).map(ItemKey::own).collect(), Some(0), false, 0);
         let card = Card::new();
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
-        let config = Config { memory_mb: 256, settings, ..Config::default() };
         let clock = Virtual::default();
         *server.clock.lock() = Some(clock.clone());
         if let Some(f) = &fake {
@@ -1312,6 +1317,57 @@ fn offload_heard_song_taken_out() {
     assert!(rig.wait(5, |r| r.engine.status().index == Some(0) && r.engine.status().id.map(|k| k.id).as_deref() == Some("a")), "{:?}", rig.engine.status());
     assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. } | Event::Error { .. })), "{:?}", rig.events.lock());
     rig.engine.stop();
+}
+
+/// A platform AAC decoder that decodes 40 units (as silence) and then cannot go on.
+struct Breaking(u32);
+
+impl PlatformDecoder for Breaking {
+    fn decode(&mut self, _: &[u8], out: &mut Vec<f32>) -> Result<(usize, u32), Fault> {
+        self.0 += 1;
+        if self.0 > 40 {
+            return Err(Fault::Broken);
+        }
+        out.resize(out.len() + 2 * 2048, 0.0);
+        Ok((2, 44_100))
+    }
+    fn drain(&mut self, _: &mut Vec<f32>) -> Result<(usize, u32), Fault> {
+        Ok((2, 44_100))
+    }
+    fn reset(&mut self) {}
+}
+
+/// A song that fails part way, then another: its container damaged, on the CPU and offloaded alike, or
+/// its decoder failing (only the CPU decodes it), the song is said to have failed for its audio, with the
+/// reason, and the queue skips to the next.
+#[test]
+fn a_damaged_song_fails_alike_offloaded_or_not() {
+    let whole = include_bytes!("../testdata/tone440.webm").to_vec();
+    let mut damaged = whole.clone();
+    damaged[5417..5421].fill(0xFF);
+    let he_aac = include_bytes!("../testdata/he-aac-32k.aac").to_vec();
+    let breaking: PlatformAac = |_| Some(Box::new(Breaking(0)));
+    let container = "The audio container has invalid or unsupported data";
+    let decoder = "The audio decoder could not continue";
+    for (a, suffix, offloaded, why) in [(&damaged, "webm", false, container), (&damaged, "webm", true, container), (&he_aac, "aac", false, decoder)] {
+        let what = format!("{suffix}, offloaded {offloaded}");
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", a), ("b", &whole)]);
+        let fake = Fake::new(&[(Coding::Opus, Support::Gapless)]);
+        fake.phone(true, false);
+        let songs = vec![("a".into(), suffix.into(), 6_000), ("b".into(), "webm".into(), 1_008)];
+        let settings = if offloaded { offload() } else { Settings::default() };
+        let config = Config { memory_mb: 256, settings, platform: Platform { aac: Some(breaking), later: None }, ..Config::default() };
+        let rig = Rig::on(server, songs, Vec::new(), app(), offloaded.then(|| fake.clone()), config);
+        rig.engine.play_at(0, 0);
+        assert!(rig.time.until(Duration::from_secs(60), || rig.events.lock().contains(&Event::State(State::Ended))), "{what}: {:?} {:?}", rig.engine.status(), rig.events.lock());
+        let events = rig.events.lock().clone();
+        let failed: Vec<(&str, PlaybackError, &str)> = events.iter().filter_map(|e| if let Event::Error { id, kind, message } = e { Some((id.as_ref().map_or("", |k| k.id.as_str()), *kind, message.as_str())) } else { None }).collect();
+        assert_eq!(failed, [("a", PlaybackError::Audio, why)], "{what}: {events:?}");
+        assert!(rig.heard_song("b"), "{what}: b after a: {events:?}");
+        assert_eq!(fake.calls().iter().any(|c| matches!(c, Call::Open(_))), offloaded, "{what}: {:?}", fake.notes());
+        rig.engine.stop();
+    }
 }
 
 #[test]

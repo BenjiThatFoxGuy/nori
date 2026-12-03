@@ -217,8 +217,8 @@ pub enum Tail {
     /// This queue index, the next song, failed for its bytes before any was written, at its turn: the
     /// failure rules decide what follows.
     Failed { index: usize, kind: PlaybackError, why: String },
-    /// The last song written was cut short where it ends, its bytes having stopped coming: the failure
-    /// rules decide what follows.
+    /// The last song written was cut short where it ends, its bytes having stopped coming or its
+    /// container failed: the failure rules decide what follows.
     Cut { kind: PlaybackError, why: String },
 }
 
@@ -1236,15 +1236,12 @@ impl Offload {
                 if !w.r.ready() {
                     continue;
                 }
-                // Read to its end.
-                let failed = w.r.fetch_failure();
-                let early = if failed.is_none() { w.r.error().map(|e| e.1) } else { None };
-                if let Some(why) = failed.as_ref().map(|f| &f.1).or(early.as_ref()) {
+                // Read to its end; cut short (its bytes stopped, its container failed), it fails there as
+                // on the CPU.
+                if let Some((kind, why)) = w.r.fetch_failure().or_else(|| w.r.error()) {
                     let id = self.t.placed.back().map(|p| p.id.clone()).unwrap_or_default();
                     let ms = w.frames as i64 * 1000 / self.rate() as i64;
                     self.note(format!("{id} was read to an early end at {ms} ms: {why}"));
-                }
-                if let Some((kind, why)) = failed {
                     self.close(Tail::Cut { kind, why });
                     return Ok(());
                 }
