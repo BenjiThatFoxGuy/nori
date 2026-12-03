@@ -847,6 +847,14 @@ impl Device {
         self.remote.clone().played(Playing { playing: true, position_ms: 5_000, index: None, volume: Some(40), ..Default::default() });
     }
 
+    /// The player takes the queue handed here in `op`, its song still loading, and says so, later than it
+    /// was told, as Android's does.
+    fn took(&self, op: &Op) {
+        let Op::Replace { songs, index, .. } = op else { panic!("not a queue: {op:?}") };
+        self.core.session.register(songs.clone());
+        self.core.session.set(songs.iter().map(|s| ItemKey::own(s.id.clone())).collect(), Some(*index), false, None);
+        self.remote.clone().played(Playing { playing: false, index: Some(*index), ..Default::default() });
+    }
 }
 
 #[test]
@@ -2093,14 +2101,16 @@ fn a_transfer_keeps_the_play_order_shuffle_and_repeat() {
     // "This device": the phone hands its queue over as it plays, and follows the desk.
     desk.remote.clone().pick(None);
     let order: Vec<u32> = phone.core.session.playlist(|p| p.play_order().map(|i| i as u32).collect());
-    match desk.told() {
+    let queue = desk.told();
+    match &queue {
         Op::Replace { songs, index, play, order: sent, shuffle, repeat, .. } => {
             assert_eq!(songs.len(), 5);
-            assert_eq!((index, play, shuffle, repeat), (2, true, true, 2));
-            assert_eq!(sent, Some(order));
+            assert_eq!((*index, *play, *shuffle, *repeat), (2, true, true, 2));
+            assert_eq!(sent, &Some(order));
         }
         op => panic!("{op:?}"),
     }
+    desk.took(&queue);
     assert_eq!(phone.told(), Op::Pause);
     desk.until("playing here", |r| r.active().is_none().then_some(()));
     let m = phone.until("the desk mirrored", |r| r.active());
@@ -2196,8 +2206,11 @@ fn playback_taken_back_shows_where_it_was_until_the_queue_is_here() {
     desk.remote.clone().pick(None);
     let song = desk.remote.active().and_then(|m| m.at.and_then(|a| m.rows.get(a as usize)).map(|row| row.song.id.clone()));
     assert_eq!(song.as_deref(), Some("p2"), "the phone's song until its queue is here");
-    assert!(matches!(desk.told(), Op::Replace { .. }));
-    assert!(desk.remote.active().is_none(), "here once the queue is");
+    let queue = desk.told();
+    let song = desk.remote.active().and_then(|m| m.at.and_then(|a| m.rows.get(a as usize)).map(|row| row.song.id.clone()));
+    assert_eq!(song.as_deref(), Some("p2"), "the phone's song until the player has the queue");
+    desk.took(&queue);
+    assert!(desk.remote.active().is_none(), "here once the player has the queue");
     relay.close();
 }
 
@@ -3422,7 +3435,9 @@ fn a_jam_and_playing_on_another_device_exclude_each_other() {
 
     relay.sim.run("a request", desk.remote.clone().jam_open()).unwrap();
     assert_eq!(phone.told(), Op::Pause);
-    assert!(matches!(desk.told(), Op::Replace { play: true, .. }));
+    let queue = desk.told();
+    assert!(matches!(queue, Op::Replace { play: true, .. }));
+    desk.took(&queue);
     desk.until("playing here", |r| r.active().is_none().then_some(()));
 
     desk.remote.clone().pick(Some(phone_id.clone()));
@@ -3650,7 +3665,9 @@ fn a_device_handed_the_queue_does_not_follow_the_one_that_handed_it() {
     desk.until("the desk follows the phone", |r| r.active().filter(|m| m.id == phone_id));
     phone.until("the phone sees the desk", |r| r.devices().into_iter().find(|d| d.id == desk_id && d.state.is_some()));
     phone.remote.clone().pick(Some(desk_id.clone()));
-    assert!(matches!(desk.told(), Op::Replace { play: true, .. }));
+    let queue = desk.told();
+    assert!(matches!(queue, Op::Replace { play: true, .. }));
+    desk.took(&queue);
     assert_eq!(phone.told(), Op::Pause);
     // The desk's song is still loading, and the phone has said a state since the hand-off but not its
     // pause, when the desk's window comes into sight again.

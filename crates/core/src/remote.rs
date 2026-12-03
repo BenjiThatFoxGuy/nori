@@ -1228,6 +1228,9 @@ struct Inner {
     /// The device that last handed its playback here, with its state (instance, seq) then: in that state
     /// or an older one it played before the hand-off, and is not found as the active device.
     handed_by: Option<(String, (Option<u64>, u64))>,
+    /// A queue handed here went to the player, which had the session's queue at this rev: the device it
+    /// came from shows until the player has it.
+    handed_at_rev: Option<u64>,
     /// The last command carried out from each controller, as published states say it.
     obeyed: Vec<Obeyed>,
     active: Active,
@@ -1770,6 +1773,8 @@ impl Remote {
         }
         if started {
             self.set_active(None, Becomes::Followed);
+        } else {
+            self.switch_once_handed();
         }
         if publish {
             self.publish();
@@ -3707,6 +3712,7 @@ impl Remote {
     fn set_active(self: &Arc<Self>, to: Option<String>, how: Becomes) {
         let browse = {
             let mut i = self.inner.lock();
+            i.handed_at_rev = None;
             if i.active.mirror().map(|m| &m.id) == to.as_ref() || (to.is_some() && i.jams()) {
                 return;
             }
@@ -3728,6 +3734,15 @@ impl Remote {
         self.retime();
         self.follow_active();
         self.keep_polling();
+    }
+
+    /// This is the active device once the player has the queue handed here: shown before, its player
+    /// would show what it held before the queue came. A player may take it later than it was given.
+    fn switch_once_handed(self: &Arc<Self>) {
+        let Some(before) = self.inner.lock().handed_at_rev else { return };
+        if self.client.core.session.playlist(|p| p.rev()) != before {
+            self.set_active(None, Becomes::Followed);
+        }
     }
 
     /// What needs another clock changed: the time keeper starts again for it, or ends.
@@ -4068,10 +4083,11 @@ impl Remote {
                     i.handed_by = i.state_of(from).map(|(s, _)| (from.to_string(), (s.instance, s.seq)));
                 }
                 self.player.apply(op);
-                // Only once the player has the queue: shown before, this device's player would show
-                // what it held before the queue came.
+                // Once the player has the queue, which it may take later than now; its reports while it
+                // takes it come before its song does.
                 if replaced {
-                    self.set_active(None, Becomes::Followed);
+                    self.inner.lock().handed_at_rev = Some(rev);
+                    self.switch_once_handed();
                 }
             }
         }
