@@ -93,15 +93,10 @@
     if (!list || !el) return;
     pinned = Math.abs(el.offsetTop - FADE_TOP - list.scrollTop) < el.offsetHeight / 2;
   }
+  /** Plays song `q` where the queue holds it now (a menu's song, wherever the queue moved it). */
   const jump = (q: QueueSong) => {
     pinned = true;
-    void player.control("jump", q.index);
-  };
-  /** Song `q` where the queue holds it now: a menu plays the song it was opened on, wherever it moved. */
-  const heldAt = (q: QueueSong) => rows.find((r) => r.index === q.index && r.key === q.key) ?? rows.find((r) => r.key === q.key);
-  const jumpTo = (q: QueueSong) => {
-    const now = heldAt(q);
-    if (now) jump(now);
+    void player.control("jump", q.index, q.key);
   };
   const move = (from: number, to: number) => player.control("move_song", from, to);
 </script>
@@ -125,7 +120,7 @@
       class={q ? "row" : "head"}
       animate:moved
       transition:slide={{ duration: still() ? 0 : 180 }}
-      oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jumpTo(q), queued: true }))}
+      oncontextmenu={(e) => q?.id && (e.preventDefault(), void songMenu(q as Song, pointer(e), { play: () => jump(q), queued: true }))}
       class:current={q && at === current}
       class:past={q && at < current}
       data-row={q && n?.reorderable && at > current ? "" : undefined}
@@ -148,7 +143,7 @@
         <!-- Who asked for it in the jam. -->
         {#if q.by}<span class="by clip" title={W.jamAddedBy(q.by)}>{q.by}</span>{/if}
         {#if q.id}
-          <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), { play: () => jumpTo(q), queued: true })}><Icon name="more-horiz" /></button>
+          <button class="tool" data-still aria-label={W.more} title={W.more} onclick={(e) => void songMenu(q as Song, beside(e), { play: () => jump(q), queued: true })}><Icon name="more-horiz" /></button>
         {/if}
         {#if at !== current}
           <button class="tool" data-still aria-label={W.remove} title={W.remove} onclick={() => void player.remove(q)}><Icon name="xmark" /></button>
