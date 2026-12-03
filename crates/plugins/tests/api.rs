@@ -5,7 +5,7 @@
 use sha2::{Digest, Sha256};
 
 /// The API and its WIT's fingerprint.
-const PINNED: (u32, &str) = (7, "822304673f3ad6f7fa4813cf96768ed87a87a87a2f7d271dffd287fc960f8fe4");
+const PINNED: (u32, &str) = (7, "2fe36c8e081f86a504763d2e0af6e1546a037d5e35b056578ef87427268bc1f3");
 
 /// `wit/`'s files as the interfaces they declare: comments and blank lines left out, each line trimmed.
 fn fingerprint() -> String {

@@ -67,6 +67,7 @@ in its manifest, and the install sheet says so.
 - The local network: TCP and UDP sockets, mDNS browsing, and HTTP endpoints at nori's LAN address. A
   cast sends nori's audio to a device, or has a device play the songs itself.
 - Bluetooth links over RFCOMM or GATT, to the devices its manifest's filters match.
+- Pipes to other programs on the same computer, such as Discord's, by the names its manifest lists.
 - Notices, which are short lines shown to the user in the plugin's own words, and lines in nori's log.
 
 ## What a plugin cannot do
@@ -76,6 +77,7 @@ The sandbox holds these rules for every plugin:
 - It reads and writes no files. Its data goes in its store, its cache and its assets.
 - It reaches no host that its manifest does not name. Private addresses are open only to a plugin that
   names `lan`.
+- It opens no pipe that its manifest does not name, and it names a pipe, never a path.
 - It never writes the user's settings. It overrides only the keys its manifest lists.
 - It never sees the server's password or token. nori signs its Subsonic calls.
 - It draws no screen of its own. nori draws its rows and slots.
@@ -97,7 +99,7 @@ Every client except the iPod app runs plugins. Some parts need what only some pl
 
 | Client | Runs plugins | What it leaves out |
 |---|---|---|
-| Android | Yes | Nothing |
+| Android | Yes | Pipes to other programs |
 | The desktop app | Yes | Notification buttons, wakes, and Bluetooth on Windows |
 | The terminal app | Yes | The same as the desktop app |
 | The web client | Some | Most extension points and host interfaces |

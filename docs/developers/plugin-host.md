@@ -38,6 +38,7 @@ In `crates/plugins`, each file holds one part. These are the ones most changes t
 - `stage.rs` runs a sound stage on the audio path.
 - `safe.rs` is safe mode, and `view.rs` is what clients draw.
 - `lan.rs`, `sockets.rs`, `door.rs`, `cast.rs`, `sink.rs` and `deep.rs` are the LAN and casts.
+- `pipes.rs` opens other programs' pipes.
 - `bluetooth.rs` and `devices.rs` are Bluetooth and device control.
 
 ## What is on disk
@@ -129,7 +130,7 @@ user allows mobile data for that plugin (`Plugins::allow_mobile_assets`).
 
 An update keeps the store, the cache and the assets. Removing the plugin removes them.
 
-## HTTP, sockets and the proxy
+## HTTP, sockets, pipes and the proxy
 
 `http.fetch` checks the URL's host against the manifest's `net`, and private addresses against `lan`.
 It sends the request through the open profile's `Transport`, nori's one connection pool. `http.start`
@@ -145,6 +146,26 @@ proxies there.
 Sockets never go through a proxy: a socket is mostly for the LAN, and an HTTP proxy carries no UDP. TLS
 on a socket is rustls with ring. It checks against webpki's roots or one pinned certificate, and only a
 private address may skip the check.
+
+A pipe is another program's local stream (`pipes.rs`). `Manifest::opens` checks the name against the
+manifest's `pipes`. On Windows the host opens `\\.\pipe\<name>` for overlapped I/O, so a read can time out,
+and with identification only, so the program can't act as the user. Elsewhere it opens a Unix socket in
+the folders `Side::pipe_folders` gives (`$XDG_RUNTIME_DIR`, `$TMPDIR`, `$TMP`, `$TEMP`, `/tmp`), and in the
+Flatpak (`app/<id>/`) and Snap (`snap.<name>/`) folders in each. Searching every sandboxed app's folder
+widens nothing: the plugin still reaches only the names it lists. On Android a connect fails as
+`unsupported`: an app can't reach another app's socket there. Nothing runs until a plugin connects, and
+a read blocks on the socket with its timeout, as a TCP read does.
+
+nori's Flatpak shows the app only its own `$XDG_RUNTIME_DIR`. A user who wants a plugin to reach Discord
+there grants the folder Discord's Flatpak uses, or the socket a native Discord makes:
+
+```sh
+flatpak override --user --filesystem=xdg-run/app/com.discordapp.Discord:create com.norifm.nori
+flatpak override --user --filesystem=xdg-run/discord-ipc-0 com.norifm.nori
+```
+
+Flatpak shares a single file only if it exists when nori starts, so the second line needs Discord to
+start first.
 
 ## Sound stages on the audio path
 

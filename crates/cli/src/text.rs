@@ -546,6 +546,9 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         (true, true) => said.push(tr("Connects to devices on your network.").into()),
         (true, false) => {}
     }
+    if !c.pipes.is_empty() {
+        said.push(tr("Talks to apps on this computer: {value}.").replace("{value}", &c.pipes.join(", ")));
+    }
     if !c.overrides.is_empty() {
         said.push(tr("Changes {value}.").replace("{value}", &(c.overrides.join(", ")).to_string()));
     }

@@ -506,6 +506,7 @@ class Say(private val r: Resources) {
     fun pluginMay(c: dev.nori.music.ffi.plugins.PluginCard): List<String> = listOfNotNull(
         c.net.takeIf { it.isNotEmpty() }?.let { r.getString(R.string.plugins_may_reach, it.joinToString(", ")) },
         r.getString(R.string.plugins_may_reach_lan).takeIf { c.lan },
+        c.pipes.takeIf { it.isNotEmpty() }?.let { r.getString(R.string.plugins_may_pipes, it.joinToString(", ")) },
         r.getString(R.string.plugins_may_bluetooth).takeIf { c.bluetooth },
         r.getString(R.string.plugins_may_play).takeIf { "provider" in c.points },
         r.getString(R.string.plugins_may_sound).takeIf { "sound-stage" in c.points },

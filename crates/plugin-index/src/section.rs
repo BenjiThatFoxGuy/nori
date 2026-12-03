@@ -99,6 +99,8 @@ pub struct Section {
     pub later: Option<Later>,
     /// The sizes its cover addresses' image server keeps ready; empty from a plugin built before them.
     pub cover_sizes: Vec<u32>,
+    /// The pipes it may open, a trailing `*` taking in any ending; empty from a plugin built before them.
+    pub pipes: Vec<String>,
 }
 
 /// Reads the section's fields in order.
@@ -200,7 +202,8 @@ impl Section {
             Some(_) if !i.0.is_empty() => (0..i.u16()?).map(|_| i.u32()).collect::<Option<Vec<_>>>()?,
             _ => Vec::new(),
         };
-        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes })
+        let pipes = if i.0.is_empty() { Vec::new() } else { i.strs()? };
+        Some(Section { id, version, api, bits, stage, net, signin, overrides, rows, menu, places, devices, later, cover_sizes, pipes })
     }
 
     /// Its extension points, by name.

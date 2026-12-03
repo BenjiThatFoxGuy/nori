@@ -234,11 +234,14 @@ pub struct Manifest {
     /// pictures ready; nori fills each address with the smallest at least the size it wants (the largest past
     /// them all). Empty: any size.
     pub cover_sizes: &'static [u32],
+    /// The pipes of other programs on this computer it may open (`pipes`), by name: a trailing `*` takes
+    /// in any ending ("discord-ipc-*").
+    pub pipes: &'static [&'static str],
 }
 
 impl Manifest {
     pub const fn new(id: &'static str) -> Manifest {
-        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[] }
+        Manifest { id, stage: None, net: &[], signin: &[], overrides: &[], rows: &[], menu: &[], places: &[], devices: &[], permissions: &[], hooks: &[], wake: &[], commands: &[], cache_mb: 0, assets: &[], category: Category::Other, cover_sizes: &[], pipes: &[] }
     }
 }
 
@@ -459,7 +462,7 @@ const fn write<const N: usize>(m: &Manifest, version: &str, points: u32) -> Out<
         o = o.u32(m.cover_sizes[k]);
         k += 1;
     }
-    o
+    o.strs(m.pipes)
 }
 
 /// The section's bytes (`N` from [`encoded_len`]).

@@ -25,6 +25,7 @@ mod lyrics;
 mod manifest;
 mod notification;
 mod package;
+mod pipes;
 mod prepare;
 mod readme;
 mod repo;

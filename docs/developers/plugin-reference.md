@@ -41,6 +41,7 @@ nori_plugin_sdk::plugin!(MyPlugin, MANIFEST, lifecycle, hooks);
 | `assets` | `&[Asset]` | Empty | Large files nori downloads for it |
 | `category` | `Category` | `Other` | The page of Get plugins it is listed on |
 | `cover_sizes` | `&[u32]` | Empty | The sizes, in pixels, at which its covers' image server keeps pictures ready |
+| `pipes` | `&[&str]` | Empty | Pipes of other programs on the computer it may open, by name, with a trailing `*` |
 
 `category` is `Category::Service` for a music service to play from, `Device` for headphones, speakers and
 other devices, `Playback` for how music plays and sounds, and `Other` for the rest. Get plugins shows a
@@ -48,6 +49,10 @@ page per category, from the `category` its repo's index repeats. A plugin built 
 `Other`.
 
 In `net`, a leading `*.` takes in a host's subdomains, and `lan` opens private addresses.
+
+In `pipes`, each entry is a name, never a path: letters, digits, `-`, `_` and `.`, not starting with `.`.
+A trailing `*` takes in any ending, so `discord-ipc-*` takes in `discord-ipc-0` and `discord-ipc-12`. A
+`*` anywhere else, a separator or an empty entry keeps the plugin from installing.
 
 `cover_sizes` is for a provider whose cover URLs hold `{size}`. Some image servers keep a few sizes ready
 and make every other size when it is asked for, which is slower. nori fills `{size}` with the smallest
@@ -274,6 +279,7 @@ with `refused`, and nori logs why.
 | `parts` | A page shown before its read ends: a long playlist as far as it came | A `provider.read` running |
 | `wake` | Its wake receivers on or off | `wake` |
 | `sockets` | TCP with optional TLS, and UDP | `net`, and `lan` for private addresses and multicast |
+| `pipes` | A stream to another program on the computer, by its pipe's name | `pipes` |
 | `discovery` | mDNS browsing, found services coming to `hooks` | `lan` |
 | `lan-serve` | HTTP endpoints at `/p/<id>/` on nori's LAN address | `lan` |
 | `audio-out` | nori's audio into a socket, or served at a LAN URL | A socket it opened, or `lan` to serve |
@@ -283,6 +289,15 @@ with `refused`, and nori logs why.
 
 A Rust plugin's standard library also imports WASI. nori answers randomness, the clocks and an empty
 environment. Files, sockets and standard input and output trap.
+
+`pipes.pipe.connect` takes a name its manifest's `pipes` lists, never a path. On Windows it opens the
+named pipe `\\.\pipe\<name>`. On Linux and macOS it opens the Unix stream socket `<name>` in the first of
+these folders where a program listens on one: `$XDG_RUNTIME_DIR`, `$TMPDIR`, `$TMP`, `$TEMP` and `/tmp`.
+In each folder it looks in the folder itself, then in each Flatpak app's folder `app/<id>/`, then in each
+Snap's `snap.<name>/`. A sandboxed program keeps its socket there, as Discord's Flatpak and Snap do. A
+name the manifest doesn't list, or one that isn't a plain name, fails as `refused`. A name no program
+serves fails as `not-found`. On Android every connect fails as `unsupported`, and the web client doesn't
+install a plugin that imports `pipes`.
 
 The SDK's `fetching` module runs `http.start` requests from async code: `fetching::send` makes a request
 future, and `fetching::run` waits for it. Requests polled together, as by a `join_all`, are on their way

@@ -777,6 +777,7 @@ mod tests {
                 net: vec![],
                 bluetooth: true,
                 lan: false,
+                pipes: vec![],
                 permissions: vec![],
                 hooks: vec![],
                 wakes: vec![],

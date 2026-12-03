@@ -18,6 +18,7 @@ wasmtime::component::bindgen!({
     with: {
         "nori:plugin/sockets.tcp": crate::sockets::Tcp,
         "nori:plugin/sockets.udp": crate::sockets::Udp,
+        "nori:plugin/pipes.pipe": crate::pipes::Pipe,
         "nori:plugin/bluetooth.rfcomm": crate::bluetooth::Rfcomm,
         "nori:plugin/bluetooth.gatt": crate::bluetooth::Gatt,
     },
@@ -27,7 +28,7 @@ pub use exports::nori::plugin as points;
 pub use nori::plugin::types;
 
 /// The host interfaces linked for a plugin; a plugin importing another can't be installed here.
-pub const LINKED: [&str; 21] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "bluetooth", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts"];
+pub const LINKED: [&str; 22] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts"];
 
 /// Fuel for one call that isn't a sound stage's (about a few seconds of work).
 pub(crate) const CALL_FUEL: u64 = 20_000_000_000;
@@ -119,7 +120,7 @@ pub struct Host {
     pub(crate) started: crate::host::Started,
     /// Where the call running now shows parts of its answer ([`crate::Worker::call_in_parts`]).
     pub(crate) parts: Option<crate::worker::Parts>,
-    /// Its sockets.
+    /// Its sockets and pipes.
     pub(crate) table: wasmtime::component::ResourceTable,
     /// The platform's Bluetooth, shared with the plugin host.
     pub(crate) radio: Arc<crate::bluetooth::Radio>,
@@ -259,6 +260,7 @@ pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
     nori::plugin::rows::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::notices::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::sockets::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
+    nori::plugin::pipes::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::bluetooth::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::discovery::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
     nori::plugin::lan_serve::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;

@@ -34,6 +34,8 @@ pub struct PluginCard {
     pub bluetooth: bool,
     /// It reaches devices on the LAN (`lan` among its hosts).
     pub lan: bool,
+    /// The pipes of other programs it opens, a trailing `*` taking in any ending.
+    pub pipes: Vec<String>,
     pub permissions: Vec<Permission>,
     /// The events it hears; a lyric line's brings a wake per line while music plays.
     pub hooks: Vec<Hook>,
@@ -178,6 +180,7 @@ fn card(m: &Manifest, w: &BTreeMap<String, String>, stored: &BTreeMap<String, Va
         overrides: m.overrides.clone(),
         net: m.net.iter().filter(|h| *h != crate::lan::LAN).cloned().collect(),
         lan: m.lan(),
+        pipes: m.pipes.clone(),
         bluetooth: m.reaches_devices(),
         permissions: m.permissions.clone(),
         hooks: m.hooks.clone(),

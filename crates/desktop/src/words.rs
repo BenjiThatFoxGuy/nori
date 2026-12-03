@@ -427,6 +427,9 @@ pub fn plugin_may(c: &nori_plugins::PluginCard) -> Vec<String> {
         (true, true) => said.push(tr("Connects to devices on your network.").into()),
         (true, false) => {}
     }
+    if !c.pipes.is_empty() {
+        said.push(tr("Talks to apps on this computer: {value}.").replace("{value}", &c.pipes.join(", ")));
+    }
     if !c.overrides.is_empty() {
         said.push(tr("Changes {value}.").replace("{value}", &(c.overrides.join(", ")).to_string()));
     }
@@ -1828,6 +1831,7 @@ mod tests {
             overrides: Vec::new(),
             net: vec!["a.example".into()],
             lan: true,
+            pipes: vec!["discord-ipc-*".into()],
             bluetooth: false,
             permissions: Vec::new(),
             hooks: vec![nori_plugins::Hook::LyricLine],
@@ -1838,7 +1842,7 @@ mod tests {
             rows: Vec::new(),
         };
         let mut p = nori_plugins::PluginPreview { card, file: String::new(), repo: Some(nori_plugins::OFFICIAL.into()), key: Some("ab".into()) };
-        assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
+        assert_eq!(preview_note(&p, false, &[]), ["Counts letters", "It’s a playback helper.", "Connects to a.example and devices on your network. Talks to apps on this computer: discord-ipc-*. Wakes at each lyric line while music plays. Downloads 3 MB of files.", "From nori’s own"]);
         p.key = None;
         assert!(preview_note(&p, false, &[]).contains(&"Unsigned".to_string()));
         let last = |turns_on| preview_note(&p, turns_on, &[]).last().cloned();
