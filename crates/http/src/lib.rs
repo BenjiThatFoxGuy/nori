@@ -832,7 +832,8 @@ mod tests {
     }
 
     /// A server that answers a page's head and then stalls: the request fails on its stall wait, as
-    /// Android's read timeout fails it, rather than hold the page forever.
+    /// Android's read timeout fails it, rather than hold the page forever. Every read waits the stall at
+    /// most, so a server too slow to send the head fails the same way.
     #[test]
     fn a_stalled_answer_times_out() {
         use std::io::{BufRead, BufReader, Write};
@@ -846,7 +847,8 @@ mod tests {
                     break;
                 }
             }
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{{\"subsonic").unwrap();
+            // The client may have given up on the head already.
+            let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{{\"subsonic");
             // Holds the rest until the client hangs up.
             while socket.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
             let _ = hung_up.send(());
@@ -854,9 +856,9 @@ mod tests {
         let http = Http { stall: Duration::from_millis(200), ..Arc::into_inner(Http::new()).unwrap() };
         let (answered, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || answered.send(nori_core::transport::block_on(http.get(url, 0))));
-        let answer = answer.recv_timeout(Duration::from_secs(10)).expect("an answer");
+        let answer = answer.recv_timeout(nori_testdir::STUCK).expect("an answer");
         assert!(matches!(answer, Err(TransportError::Failed { kind: FailureKind::Timeout, .. })), "{answer:?}");
-        heard.recv_timeout(Duration::from_secs(10)).unwrap();
+        heard.recv_timeout(nori_testdir::STUCK).expect("the client hung up");
     }
 
     /// A connection at rest whose own address is no longer the one the server is reached from (the

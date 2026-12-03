@@ -3,10 +3,12 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Sender};
-use std::time::Duration;
+use std::sync::Arc;
 
-use nori_engine::Loader;
+use nori_engine::{Loader, Waits};
 use nori_http::Http;
+use nori_player::pipeline::Patience;
+use nori_testdir::STUCK;
 
 #[derive(Debug, PartialEq)]
 enum Heard {
@@ -45,11 +47,12 @@ fn letting_a_song_go_ends_its_blocked_request_at_once() {
     for answers in [false, true] {
         let (heard_to, heard) = channel();
         let url = format!("http://127.0.0.1:{}/song", server(answers, heard_to));
-        let loader = Loader::start(Http::new(), url, [0; 5], None, None);
-        assert_eq!(heard.recv_timeout(Duration::from_secs(10)), Ok(Heard::Holding));
-        // The client is blocked reading by now.
-        std::thread::sleep(Duration::from_millis(20));
+        // No stall ends the request while the test waits: only letting the song go can.
+        let waits = Waits { stall_ms: 10 * STUCK.as_millis() as u64, ..Waits::default() };
+        let loader = Loader::start_within(&Arc::default(), Http::new(), url, [0; 5], None, None, None, None, waits, Patience::Full);
+        assert_eq!(heard.recv_timeout(STUCK), Ok(Heard::Holding));
+        // Whether the client's read has begun or not, letting go shuts its socket.
         drop(loader);
-        assert_eq!(heard.recv_timeout(Duration::from_millis(100)), Ok(Heard::HungUp), "answers: {answers}");
+        assert_eq!(heard.recv_timeout(STUCK), Ok(Heard::HungUp), "answers: {answers}");
     }
 }

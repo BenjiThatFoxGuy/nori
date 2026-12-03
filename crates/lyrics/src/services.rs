@@ -6,6 +6,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use nori_time::Instant;
+#[cfg(test)]
+pub(crate) use tests::now;
 
 use futures_util::lock::Mutex as AsyncMutex;
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -111,6 +113,12 @@ pub struct LyricsMemory {
 /// A song key (artist, title, length) and its YouTube video, if any.
 type YoutubeMatch = (String, Option<String>);
 
+/// The lookups' clock: the machine's; in this crate's tests, one each test holds still and moves.
+#[cfg(not(test))]
+pub(crate) fn now() -> Instant {
+    Instant::now()
+}
+
 /// One service asking about one song: the transport, the keys, and the time it has left.
 pub struct Ask<'a> {
     transport: &'a dyn Transport,
@@ -122,13 +130,13 @@ pub struct Ask<'a> {
 
 impl<'a> Ask<'a> {
     pub fn new(transport: &'a dyn Transport, lookup: &'a LyricsLookup, shared: &'a Shared, service: LyricsService) -> Self {
-        Ask { transport, lookup, shared, started: Instant::now(), budget_ms: deadline_ms(service) }
+        Ask { transport, lookup, shared, started: now(), budget_ms: deadline_ms(service) }
     }
 
     /// One request with whatever status came: a JSON body is POSTed, and it takes no longer than
     /// `request_ms` or the service's time left.
     async fn fetch(&self, url: &str, headers: &[(&str, &str)], json: Option<String>, request_ms: u32) -> Asked<(u16, String)> {
-        let left = self.budget_ms.saturating_sub(self.started.elapsed().as_millis() as u64);
+        let left = self.budget_ms.saturating_sub(now().saturating_duration_since(self.started).as_millis() as u64);
         if left < LEAST_MS {
             return Err(Fail::Late);
         }
@@ -712,17 +720,35 @@ async fn youtube_music(a: &Ask<'_>, song: &Song) -> Asked<Lookup> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
     use nori_net::transport::{TransportError, TransportResponse};
+    use nori_time::Duration;
 
-    /// Answers by address, and remembers every request.
+    thread_local! {
+        /// This test's clock: where it started, and how far the test moved it.
+        static CLOCK: (Instant, Cell<Duration>) = (Instant::now(), Cell::new(Duration::ZERO));
+    }
+
+    /// The test's clock: still unless the test moves it ([`pass`]).
+    pub(crate) fn now() -> Instant {
+        CLOCK.with(|(start, moved)| *start + moved.get())
+    }
+
+    /// Moves the test's clock on by `time`.
+    pub(crate) fn pass(time: Duration) {
+        CLOCK.with(|(_, moved)| moved.set(moved.get() + time));
+    }
+
+    /// Answers by address, each answer taking `takes` on the test's clock, and remembers every request.
     #[derive(Default)]
     pub(crate) struct Web {
         pub(crate) pages: Mutex<Vec<(String, u16, String)>>,
         pub(crate) sent: Mutex<Vec<Exchange>>,
+        pub(crate) takes: Mutex<Duration>,
     }
 
     impl Web {
@@ -741,6 +767,7 @@ pub(crate) mod tests {
         }
         async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
             self.sent.lock().push(request.clone());
+            pass(*self.takes.lock());
             let pages = self.pages.lock();
             match pages.iter().find(|(p, _, _)| request.url.starts_with(p.as_str())) {
                 Some((_, status, body)) => Ok(TransportResponse { status: *status, body: body.as_bytes().to_vec(), headers: Vec::new() }),
@@ -777,6 +804,20 @@ pub(crate) mod tests {
         let (k, shared) = (keys(), Shared::default());
         let a = Ask::new(web, &k, &shared, service);
         block(ask(service, &a, &song()))
+    }
+
+    /// A service's requests together take no longer than its time: each waits only what is left of it,
+    /// and one with too little left is not sent.
+    #[test]
+    fn a_service_has_its_time_and_no_more() {
+        for (takes, timeouts, found) in [(4_200, vec![3_000, 300], Lookup::Missing), (4_300, vec![3_000], Lookup::Failed)] {
+            let web = Web::default();
+            web.answer("https://lrclib.net/api/get", 404, "");
+            web.answer("https://lrclib.net/api/search", 200, "[]");
+            *web.takes.lock() = Duration::from_millis(takes);
+            assert_eq!(asking(&web, LyricsService::Lrclib), found, "an answer taking {takes} ms");
+            assert_eq!(web.sent.lock().iter().map(|e| e.timeout_ms).collect::<Vec<_>>(), timeouts, "an answer taking {takes} ms");
+        }
     }
 
     #[test]

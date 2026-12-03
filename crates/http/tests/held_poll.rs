@@ -4,14 +4,15 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use nori_core::client::{Client, NetProfile};
 use nori_core::remote::wire::{DeviceKind, Op};
 use nori_core::remote::{Remote, RemoteMe, RemotePlayer, RemoteShown};
+use nori_core::transport::{Exchange, Network, Transport, TransportError, TransportResponse};
 use nori_core::{Core, ServerConfig};
 use nori_http::Http;
+use nori_testdir::STUCK;
 
 #[derive(Debug, PartialEq)]
 enum Heard {
@@ -59,6 +60,56 @@ fn relay(heard: Sender<Heard>) -> u16 {
     port
 }
 
+/// How a held poll ended for the client.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    /// It came back: answered, or failed on its own timeout.
+    Returned,
+    /// The client gave it up before it came back.
+    GivenUp,
+}
+
+/// [`Http`] telling how each held poll ended.
+struct Watched {
+    http: Arc<Http>,
+    ended: Mutex<Sender<Ended>>,
+}
+
+/// Says [`Ended::GivenUp`] when dropped before [`Polling::returned`].
+struct Polling<'a>(Option<&'a Mutex<Sender<Ended>>>);
+
+impl Polling<'_> {
+    fn returned(mut self) {
+        let _ = self.0.take().map(|to| to.lock().unwrap().send(Ended::Returned));
+    }
+}
+
+impl Drop for Polling<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.take().map(|to| to.lock().unwrap().send(Ended::GivenUp));
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for Watched {
+    async fn get(&self, url: String, timeout_ms: u32) -> Result<TransportResponse, TransportError> {
+        self.send(Exchange { url, timeout_ms, ..Default::default() }).await
+    }
+
+    async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
+        let polling = Polling(request.url.contains("hold=1").then_some(&self.ended));
+        let answer = self.http.send(request).await;
+        polling.returned();
+        answer
+    }
+
+    fn address_changed(&self) {}
+
+    fn network(&self) -> Network {
+        Network::Unmetered
+    }
+}
+
 struct Nothing;
 
 impl RemotePlayer for Nothing {
@@ -78,17 +129,21 @@ fn stopping_ends_a_held_poll_at_once() {
     let url = format!("http://127.0.0.1:{}", relay(heard_to));
     let core = Core::new(String::new(), "held".into(), Default::default()).unwrap();
     core.configure(ServerConfig { url: url.clone(), user: "ann".into(), password: "pw".into(), ..Default::default() }).unwrap();
-    let client = Client::new(core, Http::new(), Default::default());
+    let (ended_to, ended) = channel();
+    let client = Client::new(core, Arc::new(Watched { http: Http::new(), ended: Mutex::new(ended_to) }), Default::default());
     client.set_profile(NetProfile { url, ..Default::default() });
     let remote = Remote::new(client, RemoteMe { name: "Desk".into(), kind: DeviceKind::Desktop }, Arc::new(Nothing), Arc::new(Nothing), None);
     remote.clone().watch(true);
-    assert_eq!(heard.recv_timeout(Duration::from_secs(10)), Ok(Heard::Held));
+    assert_eq!(heard.recv_timeout(STUCK), Ok(Heard::Held));
 
+    // The relay never answers the held poll, so it ends early only by being given up; on its own it
+    // would come back only after its timeout.
     let (done_to, done) = channel();
     std::thread::spawn(move || {
         remote.stop();
         let _ = done_to.send(());
     });
-    assert!(done.recv_timeout(Duration::from_secs(2)).is_ok(), "stopped without waiting out the held poll");
-    assert_eq!(heard.recv_timeout(Duration::from_secs(2)), Ok(Heard::HungUp), "the request ended");
+    assert!(done.recv_timeout(STUCK).is_ok(), "stopped");
+    assert_eq!(ended.recv_timeout(STUCK), Ok(Ended::GivenUp), "stopping gave the held poll up");
+    assert_eq!(heard.recv_timeout(STUCK), Ok(Heard::HungUp), "the request ended");
 }

@@ -1003,7 +1003,7 @@ mod tests {
     fn wait_new(from: usize, pred: impl Fn(&Rec) -> bool) -> Rec {
         let sink = SINK.get().unwrap();
         let mut g = sink.got.lock().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + nori_testdir::STUCK;
         loop {
             if let Some(r) = g.iter().skip(from).find(|r| pred(r)) {
                 return r.clone();
@@ -1117,7 +1117,7 @@ mod tests {
         fn answer(token: u64) -> Value {
             let (got, changed) = PAGES.get().unwrap();
             let mut got = got.lock().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + nori_testdir::STUCK;
             loop {
                 if let Some(page) = got.iter().find(|page| page.token == token) { return page.value.clone(); }
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -1136,7 +1136,8 @@ mod tests {
         PAGES.get_or_init(|| (Mutex::new(Vec::new()), Condvar::new()));
         let dir = nori_testdir::TempDir::new("ios-offline-album");
         let _close = Close;
-        super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None).unwrap();
+        // The file plays as fast as the engine gives it music: the song's end waits for no real time.
+        super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.path().join("heard.wav"), 1_000.0)), true, None).unwrap();
         let songs: Vec<Song> = [("a", 1), ("c", 3)].map(|(id, track)| Song {
             album_id: Some("album".into()), album: "Offline album".into(), cover_art: Some("cover".into()),
             track, duration: 2, ..song(id)
@@ -1168,19 +1169,19 @@ mod tests {
         *COVERS.lock().unwrap() = Some(sent);
         let cover_id = CString::new("cover").unwrap();
         unsafe { nori_ios_on_cover(Some(cover)); nori_ios_cover(79, cover_id.as_ptr(), 8); }
-        let Picture { token, width, height, pixels, stand_in } = received.recv_timeout(Duration::from_secs(10)).expect("a cached cover without a connection");
+        let Picture { token, width, height, pixels, stand_in } = received.recv_timeout(nori_testdir::STUCK).expect("a cached cover without a connection");
         assert_eq!((token, width, height, stand_in), (79, 8, 8, false));
         assert_eq!(pixels.len(), (width * height * 4) as usize);
         assert!(pixels.as_chunks::<4>().0.iter().any(|rgba| rgba[..3] != pixels[..3]), "the cached artwork has image content");
         // A page's head of the same cover: the tile's picture in memory stands in, then its own comes.
         unsafe { nori_ios_cover(81, cover_id.as_ptr(), 900); }
-        let next = || received.recv_timeout(Duration::from_secs(10)).expect("the head's pictures");
+        let next = || received.recv_timeout(nori_testdir::STUCK).expect("the head's pictures");
         let (first, own) = (next(), next());
         assert_eq!((first.token, first.width, first.stand_in), (81, 8, true), "the tile's picture first");
         assert!(own.token == 81 && own.width > 8 && !own.stand_in, "then the head's own");
         let missing = CString::new("missing").unwrap();
         unsafe { nori_ios_cover(80, missing.as_ptr(), 8); }
-        let Picture { token, width, height, pixels, .. } = received.recv_timeout(Duration::from_secs(10)).expect("an unavailable cover finishes its request");
+        let Picture { token, width, height, pixels, .. } = received.recv_timeout(nori_testdir::STUCK).expect("an unavailable cover finishes its request");
         assert_eq!((token, width, height), (80, 0, 0));
         assert!(pixels.is_empty());
         unsafe { nori_ios_on_cover(None); }
@@ -1223,14 +1224,9 @@ mod tests {
 
         let dir = nori_testdir::TempDir::new("ios-play");
         let _close = Close;
-        super::start(
-            dir.path(),
-            profile(),
-            Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)),
-            true,
-            None,
-        )
-        .unwrap();
+        // An audio unit never called back: nothing plays, so no song ends before the test's next control.
+        let unit = crate::IosOutput::new(Box::new(crate::output::sim::Sim::new()), crate::output::sim::Manual::default());
+        super::start(dir.path(), profile(), Box::new(unit), true, None).unwrap();
 
         let songs = vec![song("a"), song("b")];
         downloaded(&songs, 20);
@@ -1468,8 +1464,11 @@ mod tests {
         // The audio unit, calling back a buffer ahead of each one it plays.
         let stop = Arc::new(AtomicBool::new(false));
         let (played_to, played) = std::sync::mpsc::channel();
+        // When the next buffer is due: every one due before has been called back for. A unit running late
+        // catches up, each buffer stamped with when it was due, as the hardware would have played it.
+        let reached = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let unit = {
-            let (sim, render, stop) = (sim.clone(), render.clone(), stop.clone());
+            let (sim, render, stop, reached) = (sim.clone(), render.clone(), stop.clone(), reached.clone());
             std::thread::spawn(move || {
                 let mut due = HostClock.now_us();
                 while !stop.load(Ordering::Relaxed) {
@@ -1480,6 +1479,7 @@ mod tests {
                     }
                     sim.callback(&render, due);
                     due += sim.period_us(&render);
+                    reached.store(due, Ordering::Release);
                     let _ = played_to.send(());
                 }
             })
@@ -1510,7 +1510,7 @@ mod tests {
         phone.clone().watch(true);
         phone.clone().lan_found(door.name.clone(), vec!["127.0.0.1".into()], door.port, door.txt.clone());
         let until = |what: &str, ready: &dyn Fn(&Remote) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(20);
+            let deadline = Instant::now() + nori_testdir::STUCK;
             while !ready(&phone) {
                 let left = deadline.saturating_duration_since(Instant::now());
                 assert!(news.recv_timeout(left).is_ok(), "waited for {what}");
@@ -1518,7 +1518,7 @@ mod tests {
         };
         // What the iPod's listener heard changes with each buffer the audio unit plays, not with news.
         let heard_until = |what: &str, ready: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(20);
+            let deadline = Instant::now() + nori_testdir::STUCK;
             while !ready() {
                 let left = deadline.saturating_duration_since(Instant::now());
                 assert!(played.recv_timeout(left).is_ok(), "waited for {what}");
@@ -1530,13 +1530,19 @@ mod tests {
         phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None });
 
         let heard_ms = || sim.heard(&render, HostClock.now_us()) as i64 * 1_000 / 44_100;
+        // What the listener heard by `t`, once the unit has called back for every buffer due by then.
+        let heard_at = |t: u64| {
+            heard_until("the audio unit past the read", &|| reached.load(Ordering::Acquire) > t);
+            sim.heard(&render, t) as i64 * 1_000 / 44_100
+        };
         until("the iPod playing", &|r| r.active().is_some_and(|m| m.playing));
         heard_until("three seconds heard", &|| heard_ms() > 3_000);
         for _ in 0..5 {
             let _ = news.recv_timeout(Duration::from_millis(300));
             let m = phone.active().expect("still mirrored");
             // The place heard, read on either side of the phone's, bounds it whatever runs in between.
-            let (before, shown, after) = (heard_ms(), m.position_now(), heard_ms());
+            let (t_before, shown, t_after) = (HostClock.now_us(), m.position_now(), HostClock.now_us());
+            let (before, after) = (heard_at(t_before), heard_at(t_after));
             assert!(before - 20 <= shown && shown <= after + 20, "the phone shows {shown} ms, {before}..{after} ms heard on the iPod");
         }
 
@@ -1581,7 +1587,7 @@ mod tests {
     /// A request the server holds leaves the session free for the doors the main thread calls.
     #[test]
     fn a_slow_server_never_holds_the_session() {
-        use std::io::Read;
+        use std::io::{Read, Write};
         use std::sync::mpsc::channel;
         let _one = one_session();
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1598,12 +1604,25 @@ mod tests {
         let holds = held.clone();
         std::thread::spawn(move || {
             for mut conn in server.incoming().flatten() {
-                let mut head = [0u8; 512];
-                let n = conn.read(&mut head).unwrap_or(0);
-                if String::from_utf8_lossy(&head[..n]).contains("createShare") {
+                let mut head = Vec::new();
+                let mut b = [0u8];
+                while !head.ends_with(b"\r\n\r\n") && conn.read(&mut b).is_ok_and(|n| n == 1) {
+                    head.push(b[0]);
+                }
+                let share = String::from_utf8_lossy(&head).contains("createShare");
+                let trickle = conn.try_clone().unwrap();
+                holds.lock().unwrap_or_else(|p| p.into_inner()).push(conn);
+                if share {
+                    // Answers a byte a second, so the request neither times out nor ends while it is held.
+                    let (mut trickle, holding) = (trickle, holds.clone());
+                    std::thread::spawn(move || {
+                        let _ = trickle.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
+                        while !holding.lock().unwrap_or_else(|p| p.into_inner()).is_empty() && trickle.write_all(b" ").is_ok() {
+                            std::thread::park_timeout(Duration::from_secs(1));
+                        }
+                    });
                     let _ = asked.send(());
                 }
-                holds.lock().unwrap_or_else(|p| p.into_inner()).push(conn);
             }
         });
         let dir = nori_testdir::TempDir::new("ios-slow-server");
@@ -1619,14 +1638,14 @@ mod tests {
         .unwrap();
         let list = crate::pages::keep_list(81, vec![song("a")], None);
         std::thread::spawn(move || unsafe { crate::nori_ios_free(crate::menu::nori_ios_song_share(list, 0)) });
-        share_asked.recv_timeout(Duration::from_secs(10)).expect("the share request reached the server");
+        share_asked.recv_timeout(nori_testdir::STUCK).expect("the share request reached the server");
         let (now, got_now) = channel();
         std::thread::spawn(move || {
             let raw = crate::pages::nori_ios_now();
             unsafe { crate::nori_ios_free(raw) };
             let _ = now.send(());
         });
-        assert!(got_now.recv_timeout(Duration::from_secs(5)).is_ok(), "the main thread waited for the server");
+        assert!(got_now.recv_timeout(nori_testdir::STUCK).is_ok(), "the main thread waited for the server");
     }
 
     #[test]
