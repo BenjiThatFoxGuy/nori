@@ -2454,16 +2454,39 @@ pub fn servers_member_added(list: ServerList, to: String, member: SavedServer) -
     ServerList { servers, active_server_id: list.active_server_id }
 }
 
-/// [`servers_member_added`] for a `member` just signed in to from group `to`'s page: that sign-in left
-/// the member in use, so the group is in use then.
+/// What a sign-in is for, which says what is in use after it ([`servers_signed_in`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum SignIn {
+    /// From the add form: the profile, or the saved one of the same account, is in use.
+    Added,
+    /// A saved profile's form saved: it changes in place, and what is in use stays in use.
+    Edited,
+    /// From group `group`'s page: the profile joins the group, and what is in use stays in use.
+    Member { group: String },
+}
+
+/// `list` once `profile`, just signed in to for `how`, is kept in place of its namesake by id (else
+/// last), with what is in use as `how` says. Only a profile added is a switch: saving a profile, or a
+/// group's new member, leaves the one in use in use, playing on.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn servers_member_signed_in(list: ServerList, to: String, member: SavedServer) -> ServerList {
-    let id = member.id.clone();
-    let mut list = servers_member_added(list, to.clone(), member);
-    if list.active_server_id == id && list.servers.iter().any(|s| s.id == to) {
-        list.active_server_id = to;
+pub fn servers_signed_in(list: ServerList, profile: SavedServer, how: SignIn) -> ServerList {
+    match how {
+        SignIn::Added => servers_activated(list, profile),
+        SignIn::Edited => {
+            let active_server_id = list.active_server_id.clone();
+            ServerList { active_server_id, ..servers_activated(list, profile) }
+        }
+        SignIn::Member { group } => servers_member_added(list, group, profile),
     }
-    list
+}
+
+/// Whether a change to saved profile `id` reaches the profile in use: it is that profile or one of its
+/// members, so the profile in use opens again with it.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn in_use_holds(list: ServerList, id: String) -> bool {
+    let Some(in_use) = list.servers.iter().find(|s| s.id == list.active_server_id) else { return false };
+    in_use.id == id || group_members(list.servers.clone(), in_use.clone()).iter().any(|m| m.id == id)
 }
 
 /// `group` without member `id`; anything else as it is.
@@ -3223,8 +3246,8 @@ mod tests {
         assert!(made.is_group() && made.name == "Both" && made.members == ["yt"] && !made.id.is_empty());
     }
 
-    /// Adding a member saves it and lists it last; one signed in to from the group's page leaves the group
-    /// in use; taking one out leaves it a profile; removing a profile takes it out of every group.
+    /// Adding a member saves it and lists it last; taking one out leaves it a profile; removing a profile
+    /// takes it out of every group.
     #[test]
     fn members_are_added_placed_and_removed() {
         let list = ServerList { servers: vec![group("g", &["a"]), profile("a")], active_server_id: "g".into() };
@@ -3232,7 +3255,6 @@ mod tests {
         assert_eq!((ids(&added.servers), added.servers[0].members.clone(), added.active_server_id.as_str()), (vec!["g", "a", "b"], vec!["a".to_string(), "b".to_string()], "g"));
         assert_eq!(servers_member_added(added.clone(), "g".into(), profile("b")).servers[0].members, ["a", "b"], "added again, listed once");
         let signed_in = ServerList { active_server_id: "c".into(), ..added.clone() };
-        assert_eq!(servers_member_signed_in(signed_in.clone(), "g".into(), profile("c")).active_server_id, "g", "a member just signed in to: the group in use");
         let picked = servers_member_added(signed_in, "g".into(), profile("c"));
         assert_eq!((picked.active_server_id.as_str(), picked.servers[0].members.last().map(String::as_str)), ("c", Some("c")), "the profile in use, picked: it stays in use, playing on");
         assert_eq!(servers_member_added(added.clone(), "a".into(), profile("b")).servers[1].members, Vec::<String>::new(), "a profile takes no members");
@@ -3243,6 +3265,39 @@ mod tests {
         assert_eq!((ids(&removed.servers), removed.servers[0].members.clone()), (vec!["g", "b"], vec!["b".to_string()]));
         let removed = servers_removed(added, "g".into());
         assert_eq!((ids(&removed.servers), removed.active_server_id.as_str()), (vec!["a", "b"], "a"), "its members stay profiles");
+    }
+
+    /// What is in use after a sign-in: an added profile; after a saved one's form or a group's new member,
+    /// whatever was, whichever profile or group that is. A change to the profile in use or one of its
+    /// members reaches it; to any other, nothing.
+    #[test]
+    fn a_sign_in_switches_only_for_a_profile_added() {
+        let list = ServerList { servers: vec![group("g", &["a"]), group("h", &["b"]), profile("a"), profile("b"), profile("c")], active_server_id: String::new() };
+        let edited = |id: &str| SavedServer { url: "https://moved.example".into(), ..profile(id) };
+        let member = || SignIn::Member { group: "g".into() };
+        // (in use, saved, how) -> in use after, and whether the change reaches it
+        let cases = [
+            ("a", edited("a"), SignIn::Edited, "a", true),
+            ("g", edited("a"), SignIn::Edited, "g", true),
+            ("b", edited("a"), SignIn::Edited, "b", false),
+            ("h", edited("a"), SignIn::Edited, "h", false),
+            ("g", profile("d"), member(), "g", true),
+            ("a", profile("d"), member(), "a", false),
+            ("h", profile("d"), member(), "h", false),
+            ("g", profile("d"), SignIn::Added, "d", true),
+            ("g", edited("b"), SignIn::Added, "b", true),
+        ];
+        for (in_use, saved, how, after_in_use, reaches) in cases {
+            let id = saved.id.clone();
+            let label = format!("{in_use} in use, {id} for {how:?}");
+            let after = servers_signed_in(ServerList { active_server_id: in_use.into(), ..list.clone() }, saved.clone(), how.clone());
+            assert_eq!(after.active_server_id, after_in_use, "{label}");
+            assert_eq!(after.servers.iter().find(|s| s.id == id), Some(&saved), "{label}: kept");
+            assert_eq!(in_use_holds(after.clone(), id.clone()), reaches, "{label}");
+            if let SignIn::Member { group } = how {
+                assert_eq!(after.servers.iter().find(|s| s.id == group).map(|g| g.members.clone()), Some(vec!["a".to_string(), "d".to_string()]), "{label}: joined");
+            }
+        }
     }
 
     /// The group in use opens again when a saved profile's removal, or a change of its members, leaves it

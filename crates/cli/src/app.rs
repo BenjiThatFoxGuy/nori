@@ -2441,7 +2441,7 @@ impl App {
             Msg::Note { text, error } => self.say(text, error),
             Msg::Indexed(text) => {
                 self.say(text, false);
-                self.index_filled();
+                self.library_changed();
             }
             Msg::Cast(c) => self.devices.cast = c,
             // A page or list on screen, read again.
@@ -4348,9 +4348,9 @@ impl App {
         self.view = View::Login;
     }
 
-    /// The pages read from the offline index, read again now it is filled: those read before a library of
-    /// files was first scanned had nothing to show.
-    fn index_filled(&mut self) {
+    /// The pages read from the library, read again: the offline index filled (those read before a library
+    /// of files was first scanned had nothing to show), or the profile in use taken anew in place.
+    pub(crate) fn library_changed(&mut self) {
         self.home.asked = false;
         let l = &mut self.library;
         (l.albums, l.artists, l.songs, l.playlists, l.genres, l.favorites) = (Load::Idle, Load::Idle, Load::Idle, Load::Idle, Load::Idle, Load::Idle);

@@ -15,7 +15,7 @@ use nori_core::menus::{PageKind, PlaylistEdit};
 use nori_core::offer::Offered;
 use nori_core::paged::Paged;
 use nori_core::search::{SearchShown, SearchView};
-use nori_core::settings::SavedServer;
+use nori_core::settings::{SavedServer, SignIn};
 use nori_core::Song;
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomePage, WelcomeSource};
 use nori_covers::loader::{Shown, Ticket};
@@ -2059,8 +2059,13 @@ impl App {
         let list = nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id };
         let added = self.kinds().adds_profile(list, draft.clone()).then_some(after);
         if let AddDo::Send { .. } = self.add_on(AddEvent::Send { ready, added }) {
+            let how = match (&self.source_for, &self.editing) {
+                (Some(group), _) => SignIn::Member { group: group.clone() },
+                (None, Some(_)) => SignIn::Edited,
+                (None, None) => SignIn::Added,
+            };
             let (root, tx) = (self.root.clone(), self.tx.clone());
-            std::thread::spawn(move || tx.send(Msg::LoggedIn(session::check_login(&root, draft))));
+            std::thread::spawn(move || tx.send(Msg::LoggedIn(session::check_login(&root, draft, how))));
         }
     }
 
@@ -4463,11 +4468,14 @@ impl App {
                 return self.choose_provider();
             }
         }
-        // The profile in use opens again with its sources as they are now.
+        // The profile in use takes its sources as they are now: a member added in place, playing on; else
+        // it opens again.
+        if let ProfilePart::AddSource(source) = &part {
+            self.profile_saved(source);
+        } else if matches!(part, ProfilePart::SourceEarlier(_) | ProfilePart::SourceLater(_) | ProfilePart::RemoveSource(_)) && settings.current().is_some_and(|p| p.active_server_id == id) {
+            self.reopen();
+        }
         if matches!(part, ProfilePart::AddSource(_) | ProfilePart::SourceEarlier(_) | ProfilePart::SourceLater(_) | ProfilePart::RemoveSource(_)) {
-            if settings.current().is_some_and(|p| p.active_server_id == id) {
-                self.reopen();
-            }
             self.profiles_shown();
             self.settings_shown();
             self.refresh_source_dialogs(&id);
@@ -5363,6 +5371,38 @@ impl App {
         self.profile_parts_shown();
     }
 
+    /// Saved profile `id` changed (its form saved, or it joined a group): the session open takes it in
+    /// place where it reaches it, playing on ([`nori_host::session::Handle::profile_saved`]); with none
+    /// open, the profile in use it reaches opens.
+    fn profile_saved(&mut self, id: &str) {
+        match &self.session {
+            Some(s) => {
+                let reached = s.profile_saved(id);
+                self.account_changed();
+                if reached {
+                    self.library_changed();
+                }
+            }
+            None => {
+                let prefs = self.root.app.settings.current().unwrap_or_default();
+                if nori_core::settings::in_use_holds(nori_core::settings::ServerList { servers: prefs.servers, active_server_id: prefs.active_server_id }, id.to_string()) {
+                    self.reopen();
+                }
+            }
+        }
+    }
+
+    /// The library's pages read again where one shows: the offline index filled (what was read before a
+    /// library of files was first scanned had nothing to show), or the profile in use taken anew in place.
+    fn library_changed(&mut self) {
+        self.albums_facets = None;
+        self.songs_facets = None;
+        let view = self.ui().get_view();
+        if matches!(view, View::Home | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Favorites) {
+            self.go(view);
+        }
+    }
+
     /// Opens the profile in use again, as the settings now keep it (its account signed in or out), on the
     /// page it was on; one that did not open leaves the first screen saying why in sight.
     fn reopen(&mut self) {
@@ -5487,13 +5527,7 @@ impl App {
             Msg::Note { text, error } => self.say(&text, error),
             Msg::Indexed(text) => {
                 self.say(&text, false);
-                self.albums_facets = None;
-                self.songs_facets = None;
-                // What was read before a library of files was first scanned had nothing to show.
-                let view = self.ui().get_view();
-                if matches!(view, View::Home | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Favorites) {
-                    self.go(view);
-                }
+                self.library_changed();
             }
             Msg::Playlist { text, change } => self.playlist_changed(&text, change),
             Msg::PlaylistRefused(why) => self.say(&self.refusal_line(&why), true),
@@ -5882,17 +5916,20 @@ impl App {
                         AddDo::Open { added } => added,
                         _ => None,
                     };
+                    let edited = self.editing.is_some();
                     self.edited();
                     self.ui().set_login_password("".into());
-                    // A member signed in to from a group's dialog: added, and the group's dialog again.
-                    if let Some(group) = self.source_for.take() {
-                        nori_host::member_signed_in(&self.root.app.settings, &group, &p.id);
-                        if self.root.app.settings.current().is_some_and(|prefs| prefs.active_server_id == group) {
-                            self.reopen();
-                        }
+                    // A saved profile's form saved, or a member signed in to from a group's dialog: what is in
+                    // use stays in use, taking the change where it reaches it, and the page it came from again.
+                    let member = self.source_for.take();
+                    if edited || member.is_some() {
+                        self.profile_saved(&p.id);
                         self.profiles_shown();
                         self.go(View::Settings);
-                        return self.open_sources_dialog(group);
+                        if let Some(group) = member {
+                            self.open_sources_dialog(group);
+                        }
+                        return;
                     }
                     let kind = p.kind.clone();
                     self.open(p, added);
@@ -8079,6 +8116,7 @@ pub(crate) mod tests {
             data: dir.path(),
             http: nori_http::Http::new(),
             member_net: Arc::new(|_: &str| None),
+            retake: Arc::new(|_: &SavedServer, _: &[SavedServer]| {}),
             profile,
             kinds: nori_core::providers::Kinds::builtin(),
             output: Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)),
@@ -11699,6 +11737,7 @@ pub(crate) mod tests {
             data: dir.path(),
             http: nori_http::Http::new(),
             member_net: Arc::new(|_: &str| None),
+            retake: Arc::new(|_: &SavedServer, _: &[SavedServer]| {}),
             profile,
             kinds: nori_core::providers::Kinds::builtin(),
             output: Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0)),
