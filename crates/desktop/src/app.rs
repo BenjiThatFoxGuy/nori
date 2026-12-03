@@ -1061,6 +1061,20 @@ fn feed_sections(feed: Vec<nori_core::FeedShelf>) -> Vec<(String, Vec<Song>, Vec
         .collect()
 }
 
+/// The core's times and curves (`stage`) for the window's placeholders and its motion.
+fn wear_stage(ui: &AppWindow) {
+    let stage = nori_core::stage::stage();
+    let sketch = ui.global::<crate::Sketch>();
+    sketch.set_after(stage.quick_load_ms);
+    sketch.set_pass(stage.sheen_ms.into());
+    sketch.set_ease(stage.fade_ms.into());
+    let motion = ui.global::<Motion>();
+    motion.set_move(stage.move_ms.into());
+    motion.set_fade_in(stage.fade_ms.into());
+    motion.set_page(stage.page_ms.into());
+    motion.set_page_shift(stage.page_shift);
+}
+
 /// Builds the app state and wires the window. Keep the returned app alive while the window runs.
 /// Hands each later launch's ask to `show`, and the server it names to `app`, which opens it as a first
 /// launch naming it would.
@@ -1087,11 +1101,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
     ui.set_open_in_browser_text(crate::i18n_gen::tr("Open in browser").into());
     ui.set_copy_link_text(crate::i18n_gen::tr("Copy link").into());
     ui.set_paste_guide(nori_core::providers::paste_guide().into());
-    let stage = nori_core::stage::stage();
-    let sketch = ui.global::<crate::Sketch>();
-    sketch.set_after(stage.quick_load_ms);
-    sketch.set_pass(stage.sheen_ms.into());
-    sketch.set_ease(stage.fade_ms.into());
+    wear_stage(ui);
     let (tx, inbox) = Tx::new(ui.as_weak());
     let art = Rc::new(RefCell::new(Art::default()));
     let app = Rc::new_cyclic(|me: &Weak<RefCell<App>>| {
@@ -7760,6 +7770,10 @@ pub(crate) mod tests {
         let ui = AppWindow::new().unwrap();
         dressed().paint(&ui);
         card_menus(&ui, &AppHandle(Weak::new()));
+        wear_stage(&ui);
+        // A page stands at once: Slint builds a page on its first draw or look, and a test reading it then would
+        // read the start of its change of page. That change's own test gives it the core's time.
+        ui.global::<Motion>().set_page(0);
         ui
     }
 
@@ -10360,6 +10374,49 @@ pub(crate) mod tests {
         step(1000);
         assert!(!ui.window().has_active_animations(), "nothing runs once the answer shows");
         assert!(step(500).as_slice() == idle.as_slice(), "and the placeholders are gone");
+    }
+
+    /// The curves written in app.slint's `Curves` are the core's.
+    #[test]
+    fn the_curves_are_the_cores() {
+        let slint = include_str!("../../desktop-ui/ui/app.slint");
+        let written = |name: &str| -> Vec<f32> {
+            let line = slint.lines().find(|l| l.trim_start().starts_with(&format!("out property <easing> {name}:"))).unwrap();
+            let args = line.split("cubic-bezier(").nth(1).unwrap().split(')').next().unwrap();
+            args.split(',').map(|n| n.trim().parse().unwrap()).collect()
+        };
+        let stage = nori_core::stage::stage();
+        assert_eq!((written("move"), written("page")), (stage.move_ease, stage.page_ease));
+    }
+
+    /// A change of page, to a tab's root or a page pushed over it, moves for the core's time and then stands.
+    #[test]
+    fn a_change_of_page_takes_the_cores_time() {
+        let _ = slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+            i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
+        )));
+        let ui = window();
+        ui.global::<Motion>().set_page(nori_core::stage::stage().page_ms.into());
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+        ui.set_picks_loaded(true);
+        ui.set_albums(ModelRc::new(VecModel::from((0..6).map(|i| Card { id: i.to_string().into(), title: format!("Album {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        ui.show().unwrap();
+        let step = |ms: u64| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+            ui.window().take_snapshot().unwrap()
+        };
+        let half = nori_core::stage::stage().page_ms as u64 / 2;
+        for view in [View::Albums, View::Shelf] {
+            ui.set_view(View::Home);
+            step(1000);
+            ui.set_view(view);
+            step(0);
+            let midway = step(half);
+            let done = step(half);
+            assert!(midway.as_slice() != done.as_slice(), "{view:?}: it moves");
+            assert!(step(500).as_slice() == done.as_slice(), "{view:?}: and stands once the time is up");
+        }
     }
 
     #[test]
