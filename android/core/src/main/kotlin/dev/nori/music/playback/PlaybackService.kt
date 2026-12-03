@@ -1341,7 +1341,7 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
             // A saved queue that can't be read resumes nothing.
-            val q = withContext(saves) { runCatching { nori.core.loadQueue() }.onFailure { dev.nori.music.NoriLog.w("session: the saved queue can't be read: ${it.message}") }.getOrNull() }
+            val q = withContext(saves) { runCatching { nori.coreOnStart().loadQueue() }.onFailure { dev.nori.music.NoriLog.w("session: the saved queue can't be read: ${it.message}") }.getOrNull() }
                 ?: return@future MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0)
             dev.nori.music.NoriLog.i("session: ${controller.packageName} asks what resumes${if (isForPlayback) ", to play it" else ""}: saved song ${q.index} (${q.songs.getOrNull(q.index.toInt())?.id}) of ${q.songs.size}")
             // Asked only to show what would play (the system's media controls), the player is left as it is.
@@ -1355,7 +1355,7 @@ class PlaybackService : MediaLibraryService() {
             if (!nori.settings.value.loggedIn) return Futures.immediateFuture(failure(signedOut(), params))
             // On an IO thread: the car may ask as the app starts, before the profile is open.
             return scope.future(Dispatchers.IO) {
-                val root = dev.nori.music.logged("car root") { nori.client.browseRoot() } ?: return@future failure(unreachable(), params)
+                val root = dev.nori.music.logged("car root") { nori.clientOnStart().browseRoot() } ?: return@future failure(unreachable(), params)
                 LibraryResult.ofItem(car.folder(root), params)
             }
         }
@@ -1578,7 +1578,7 @@ class MediaButtons : androidx.media3.session.MediaButtonReceiver() {
     }
 
     override fun shouldStartForegroundService(context: android.content.Context, intent: android.content.Intent): Boolean =
-        dev.nori.music.logged("saved queue") { Nori.get(context).core.queueSaved() } ?: false
+        dev.nori.music.logged("saved queue") { Nori.get(context).coreOnStart().queueSaved() } ?: false
 }
 
 /**

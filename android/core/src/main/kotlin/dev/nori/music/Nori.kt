@@ -69,7 +69,8 @@ class Nori private constructor(private val context: Context) {
 
     /**
      * Set while the profile in use can't open (its rows can't be read: the database busy, the disk full).
-     * [core] and [client] throw what the core said until [retryOpen] opens it; nothing else tries again.
+     * [core] and [client] throw what the core said until it opens: [retryOpen] tries again, and so does each
+     * start from outside the app ([coreOnStart]).
      */
     val unopened: kotlinx.coroutines.flow.StateFlow<Unopened?> = _unopened
 
@@ -178,6 +179,16 @@ class Nori private constructor(private val context: Context) {
 
     /** The Subsonic client of the active server profile: addresses, stored reads, offline writes. As [core]. */
     val client: Client get() = active().client
+
+    /**
+     * [core] for something started from outside the app with the profile [unopened] (a media button, a
+     * Bluetooth device's play, the widget, the car connecting, a resume): it is tried again first, once per
+     * such start, as when the app comes to the front. Never on the main thread.
+     */
+    fun coreOnStart(): Core = active(retry = true).core
+
+    /** [client] as [coreOnStart]. */
+    fun clientOnStart(): Client = active(retry = true).client
 
     /** [core] when the profile in use is open, null otherwise: it neither opens nor waits, for the main thread. */
     val coreNow: Core? get() = opened?.takeIf { it.key == settings.value.activeServerId }?.core
