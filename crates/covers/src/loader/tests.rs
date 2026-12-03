@@ -28,6 +28,8 @@ pub(super) enum Point {
     Fetched,
     /// A worker is ending.
     Leaving,
+    /// A worker counted itself idle (under the loader's lock: never held).
+    Waiting,
 }
 
 /// The loader's side of a test: the points reached, the point held, and a clock that moves only when the
@@ -42,7 +44,7 @@ pub(super) struct Rig {
 
 #[derive(Default)]
 struct Points {
-    reached: [usize; 3],
+    reached: [usize; 4],
     held: Option<Point>,
 }
 
@@ -968,9 +970,11 @@ fn a_worker_left_alone_after_a_rest_rests() {
     let _old = loader.request("http://s/old", 9, 9, |_| {});
     alive.until(|n| n == 1);
     loader.rest();
-    // A worker of the new generation serves this one and waits, the old one still painting.
+    // A worker of the new generation serves this one and waits without the timer, the old one still
+    // painting.
     loader.load("http://s/new", 8, 8).unwrap();
     assert_eq!(alive.get(), 2);
+    loader.inner.test.until(Point::Waiting, 1);
     loader.paint().hold_width(None);
     until_resting(&loader);
     pass(&loader, IDLE);

@@ -623,8 +623,8 @@ struct Leaving<'a, P: Paint> {
 }
 
 impl<P: Paint> Leaving<'_, P> {
-    /// Takes the worker out of the counts: a cover queued from now on hires another. Waiting workers look
-    /// again, so the last of them waits on the idle timer.
+    /// Takes the worker out of the counts: a cover queued from now on hires another. If the rest all wait,
+    /// one looks again to wait on the idle timer, or, all of an older generation, every one leaves.
     fn leave(&mut self, jobs: &mut Jobs<P::Picture>) {
         jobs.workers -= 1;
         if jobs.generation == self.generation {
@@ -634,8 +634,12 @@ impl<P: Paint> Leaving<'_, P> {
             jobs.returning -= 1;
         }
         self.left = true;
-        if jobs.idle > 0 {
-            self.inner.work.notify_all();
+        if jobs.idle > 0 && jobs.idle == jobs.workers {
+            if jobs.current == 0 {
+                self.inner.work.notify_all();
+            } else {
+                self.inner.work.notify_one();
+            }
         }
     }
 }
@@ -761,6 +765,8 @@ impl<P: Paint> Inner<P> {
                         return;
                     }
                     jobs.idle += 1;
+                    #[cfg(test)]
+                    self.test.at(tests::Point::Waiting);
                     // The last idle worker waits `idle` at most, then rests the loader.
                     let timed_out = if jobs.idle == jobs.workers {
                         self.wait_idle(&mut jobs)
@@ -773,7 +779,6 @@ impl<P: Paint> Inner<P> {
                         jobs.retire();
                         leaving.leave(&mut jobs);
                         drop(jobs);
-                        self.work.notify_all();
                         self.paint.rest();
                         return;
                     }
