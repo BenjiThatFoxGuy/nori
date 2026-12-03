@@ -304,24 +304,45 @@ impl Client {
     /// while it controls one), else the queue's, or the one saved for the next start when the player has
     /// not taken that up yet. Never asked with the offer switched off, nor for a profile without an
     /// account's things (a jam guest's, whose Home is the host's).
+    /// A group's is the first of its members' that is worth offering, its songs that member's; a member
+    /// that can't be reached offers nothing.
     pub async fn queue_offer(&self, playing: bool, shown: Option<crate::ItemKey>) -> NetResult<Option<QueueOffer>> {
         if !self.offers(playing) {
             return Ok(None);
         }
-        let stored = self.read_stored(Read::PullQueue)?;
-        let page = match self.read_refresh(Read::PullQueue, stored.digest).await? {
-            Some(page) => Some(page),
-            None => stored.page,
-        };
-        Ok(self.offer_of(page, playing, shown))
+        if !self.core.is_group() {
+            return Ok(self.offer_of(self.queue_pulled().await?, playing, shown, None));
+        }
+        for (id, c) in self.core.others() {
+            let Ok(page) = c.queue_pulled().await else { continue };
+            if let Some(offer) = c.offers(playing).then(|| self.offer_of(page, playing, shown.clone(), Some((&id, &c)))).flatten() {
+                return Ok(Some(offer));
+            }
+        }
+        Ok(None)
     }
 
-    /// [`Client::queue_offer`] as the server last answered, without asking it: at once.
+    /// [`Client::queue_offer`] as the servers last answered, without asking them: at once.
     pub fn queue_offer_kept(&self, playing: bool, shown: Option<crate::ItemKey>) -> NetResult<Option<QueueOffer>> {
         if !self.offers(playing) {
             return Ok(None);
         }
-        Ok(self.offer_of(self.read_stored(Read::PullQueue)?.page, playing, shown))
+        if !self.core.is_group() {
+            return Ok(self.offer_of(self.read_stored(Read::PullQueue)?.page, playing, shown, None));
+        }
+        for (id, c) in self.core.others() {
+            let page = c.read_stored(Read::PullQueue)?.page;
+            if let Some(offer) = c.offers(playing).then(|| self.offer_of(page, playing, shown.clone(), Some((&id, &c)))).flatten() {
+                return Ok(Some(offer));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The queue the server holds, as it answers now; the one kept when it says nothing new.
+    async fn queue_pulled(&self) -> NetResult<Option<Page>> {
+        let stored = self.read_stored(Read::PullQueue)?;
+        Ok(self.read_refresh(Read::PullQueue, stored.digest).await?.or(stored.page))
     }
 
     /// `offer` was taken or turned down: that queue is not offered again.
@@ -481,14 +502,21 @@ impl Client {
     }
 
     /// The offer the server's queue `page` makes against the song shown here (else the queue's, else the one
-    /// saved for the next start).
-    fn offer_of(&self, page: Option<Page>, playing: bool, shown: Option<crate::ItemKey>) -> Option<QueueOffer> {
-        let Some(Page::Queue { v, by }) = page else { return None };
+    /// saved for the next start); the server is `member`'s (its id and client) in a group.
+    fn offer_of(&self, page: Option<Page>, playing: bool, shown: Option<crate::ItemKey>, member: Option<(&str, &Client)>) -> Option<QueueOffer> {
+        let Some(Page::Queue { mut v, by }) = page else { return None };
+        let pushed = match member {
+            None => self.queue_place(QUEUE_PUSHED),
+            Some((id, c)) => {
+                v.songs.iter_mut().for_each(|s| crate::Keyed::of_source(s, id));
+                c.queue_place(QUEUE_PUSHED).map(|p| QueuePlace { song: crate::ItemKey { source: Some(id.into()), id: p.song }.text().into_owned(), ..p })
+            }
+        };
         let here = shown.or_else(|| self.core.session.snapshot().0).or_else(|| {
             let saved = self.core.load_queue().ok()?;
             saved.songs.get(saved.index as usize).map(crate::Keyed::key)
         });
-        queue_offer(v, &by, here.as_ref(), playing, self.queue_place(QUEUE_PUSHED).as_ref(), self.queue_place(QUEUE_SEEN).as_ref())
+        queue_offer(v, &by, here.as_ref(), playing, pushed.as_ref(), self.queue_place(QUEUE_SEEN).as_ref())
     }
 
     fn queue_place(&self, key: &str) -> Option<QueuePlace> {
@@ -527,6 +555,28 @@ pub(crate) mod tests {
             let free = self.1.stars.try_lock().is_some();
             self.0.lock().push(free.then(|| self.1.starred(Starrable::Song, "lib-refused", false)));
         }
+    }
+
+    /// A group offers the queue a member's server holds, its songs that member's, the first member's that
+    /// stands; a member's song of the same id as the one here is another song.
+    #[test]
+    fn a_group_offers_its_members_server_queue() {
+        let queue = |current: &str| format!(r#"{{"subsonic-response":{{"status":"ok","playQueue":{{"current":"{current}","position":1200,"changedBy":"NavidromeUI","entry":[{{"id":"x","title":"X","isDir":false}},{{"id":"y","title":"Y","isDir":false}}]}}}}}}"#);
+        let none = r#"{"subsonic-response":{"status":"ok"}}"#;
+        let (_dir, g, a, b) = crate::sources::tests::saved_group();
+        a.answer(none);
+        b.answer(&queue("y"));
+        let offer = block(g.queue_offer(false, None)).unwrap().expect("b's queue");
+        let keys: Vec<ItemKey> = offer.songs.iter().map(crate::Keyed::key).collect();
+        let of_b = |id: &str| ItemKey { source: Some("b".into()), id: id.into() };
+        assert_eq!((keys, offer.index), (vec![of_b("x"), of_b("y")], 1));
+        a.answer(&queue("y"));
+        let offer = block(g.queue_offer(false, Some(of_b("y")))).unwrap().expect("a's queue: b's y is here, not a's");
+        assert_eq!(crate::Keyed::key(&offer.songs[1]), ItemKey { source: Some("a".into()), id: "y".into() }, "a's");
+        g.queue_offer_done(offer);
+        a.answer(&queue("y"));
+        b.answer(&queue("y"));
+        assert_eq!(block(g.queue_offer(false, Some(of_b("y")))).unwrap(), None, "a's was offered, b's song is the one here");
     }
 
     #[test]
