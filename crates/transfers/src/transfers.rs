@@ -1300,7 +1300,8 @@ impl Tracker {
 
     /// The downloads screen's lists: `pending` (newest first) split into active, queued and failed in queue
     /// order (oldest first), and this session's finished songs newest first, found in `pending` or `done`
-    /// so a just-finished song shows before the index catches up.
+    /// so a just-finished song shows before the index catches up. Each song is listed once, by its key, in
+    /// the first list that has it: one saved as `pending` was read may be in `done` too.
     pub fn sections<T: Clone>(&self, pending: &[T], done: &[T], id: impl Fn(&T) -> ItemKey) -> [Vec<T>; 4] {
         sections(pending, done, &self.marks, id)
     }
@@ -1330,9 +1331,9 @@ fn sections<T: Clone>(pending: &[T], done: &[T], marks: &HashMap<ItemKey, (Phase
     }
     let mut finished: Vec<(i64, &T)> = pending.iter().chain(done).filter_map(|s| phase(s).filter(|m| m.0 == Phase::Done).map(|m| (m.1, s))).collect();
     finished.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let finished = finished.into_iter().map(|(_, s)| s.clone()).collect();
     let mut seen = HashSet::new();
-    let finished = finished.into_iter().filter(|(_, s)| seen.insert(id(s))).map(|(_, s)| s.clone()).collect();
-    [active, queued, failed, finished]
+    [active, queued, failed, finished].map(|list| list.into_iter().filter(|s| seen.insert(id(s))).collect())
 }
 
 /// How a download's file is named in the platform's store.
@@ -1370,6 +1371,13 @@ pub fn stored_name(id: &str, owner: &str, stored: Option<i64>) -> String {
 /// song's key as a group has it ([`ItemKey::text`]), so what a group saved before keeps its name.
 pub fn download_name(id: &str, owner: &str) -> String {
     ItemKey { source: Some(owner.to_string()), id: id.to_string() }.text().into_owned()
+}
+
+/// The profile whose rows hold the download saved as `name` ([`download_name`]): its requests go through
+/// that profile's connections alone. None for a name from before 1.3, a song's id, which names no profile.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn download_owner(name: &str) -> Option<String> {
+    ItemKey::from_text(name).source
 }
 
 /// A name a download from before 1.3 may be saved under, asked of the platform's store: `whole`, a
@@ -2149,6 +2157,29 @@ mod tests {
     }
 
     /// A tracker knowing `ids` weigh `size` each (0 unknown).
+    #[test]
+    fn a_download_name_says_its_profile() {
+        assert_eq!(download_owner(&download_name("song", "p1")).as_deref(), Some("p1"));
+        assert_eq!(download_owner(&stored_name("song", "p1", None)), None, "a name from before 1.3 names no profile");
+    }
+
+    #[test]
+    fn sections_list_each_song_once_by_its_key() {
+        let own = ItemKey::own("x");
+        let member = ItemKey { source: Some("m2".into()), id: "x".into() };
+        let saved = ItemKey::own("saved");
+        let marks = HashMap::from([
+            (own.clone(), (Phase::Downloading, 0)),
+            (member.clone(), (Phase::Failed(None), 0)),
+            (saved.clone(), (Phase::processing([true, false, false]), 0)),
+        ]);
+        let pending = [saved.clone(), member.clone(), own.clone()];
+        let [active, queued, failed, finished] = sections(&pending, std::slice::from_ref(&saved), &marks, ItemKey::clone);
+        assert_eq!(active, [saved, own], "a song saved as the lists were read shows once");
+        assert_eq!(failed, [member], "another source's song of the same id has its own row");
+        assert!(queued.is_empty() && finished.is_empty());
+    }
+
     fn tracker(ids: &[&str], size: i64) -> Tracker {
         let mut t = Tracker::default();
         for id in ids {
