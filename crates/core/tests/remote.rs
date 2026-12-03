@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use nori_core::client::{Client, NetProfile, Starrable};
 use nori_core::library::StarsShown;
-use nori_core::remote::{jam_join, Controls, JamJoin, JamStart, Discovery, Follower, JamControls, Lead, Listening, Playing, Reach, RelaySupport, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
+use nori_core::remote::{jam_join, Controls, Press, JamJoin, JamStart, Discovery, Follower, JamControls, Lead, Listening, Playing, Reach, RelaySupport, Remote, RemoteMe, RemotePlayer, RemoteShown, Sight};
 use nori_core::transport::{Exchange, FailureKind, Transport, TransportError, TransportResponse};
 use nori_player::playlist::Hand;
 use nori_core::race::{LyricsPick, LyricsShown};
@@ -851,7 +851,7 @@ impl Device {
 
 #[test]
 fn returning_here_does_not_wait_for_a_dead_device() {
-    for action in ["wait", "play", "edit"] {
+    for action in ["wait", "play", "play, then the queue", "edit"] {
         let relay = Relay::new();
         let phone = Device::account(&relay, DeviceKind::Phone, "Phone");
         phone.playing(&["s1", "s2"], 0);
@@ -880,16 +880,25 @@ fn returning_here_does_not_wait_for_a_dead_device() {
         eventually(&relay, "the queue request", || request().is_some());
         let transfer = request();
         match action {
-            "play" => desk.playing(&["local"], 0),
+            "play" | "play, then the queue" => {
+                assert!(desk.remote.clone().pressed_here(Press::Play), "Play waits for the queue awaited");
+                assert!(desk.remote.play_held());
+            }
             "edit" => desk.queued(&["edited"]),
             _ => {},
+        }
+        if action == "play" {
+            let pressed_at = relay.sim.now_us();
+            assert!(matches!(desk.told(), Op::Play), "Play held plays here");
+            assert_eq!(relay.sim.now_us() - pressed_at, 3_000_000, "held no longer than a command shows");
+            assert!(!desk.remote.play_held());
         }
         // A delayed response from the previous app instance must respect what happened here.
         let outgoing = Outgoing {
             to: Some(desk.remote.id()),
             body: Some(Body::Command { id: 999, op: Box::new(Op::Replace {
                 songs: vec![Song::only_id("remote".into())], index: 0, position_ms: 5_000,
-                play: true, order: None, shuffle: false, repeat: 0, transfer, listen: None, mix: None,
+                play: false, order: None, shuffle: false, repeat: 0, transfer, listen: None, mix: None,
             }) }),
             ..Default::default()
         };
@@ -899,6 +908,11 @@ fn returning_here_does_not_wait_for_a_dead_device() {
         })).unwrap();
         if action == "wait" {
             assert!(matches!(desk.told(), Op::Replace { songs, .. } if songs[0].id == "remote"));
+        } else if action == "play, then the queue" {
+            assert!(matches!(desk.told(), Op::Replace { songs, play: true, .. } if songs[0].id == "remote"), "the queue handed over plays");
+            assert!(!desk.remote.play_held());
+            relay.sim.pass(Duration::from_secs(4));
+            assert!(desk.ops.try_recv().is_err(), "the held Play does not play here as well");
         } else {
             eventually(&relay, "the late queue refused", || relay.hub.lock().rooms["u:ann"].events.iter().any(|(_, from, _, body)| {
                 from == &desk.remote.id() && matches!(body, Body::Ack { id: 999, refusal: Some(Refusal::Stale) })

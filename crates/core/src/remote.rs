@@ -1103,6 +1103,8 @@ struct PendingTransfer {
     from: String,
     id: u64,
     rev: u64,
+    /// Play was pressed here while it was awaited: the queue plays when it comes.
+    held: bool,
 }
 
 /// The account's active device, as this one follows it.
@@ -1967,6 +1969,48 @@ impl Remote {
     /// followed, as is any device while nothing is queued here.
     pub fn pick(self: Arc<Self>, device: Option<String>) {
         self.pick_for(device, false);
+    }
+
+    /// A press on this device's own player; whether the remote took it. While a queue handed over is
+    /// awaited, Play is held until it comes, for [`FORESEEN_US`] at most, then plays here. Pause, or a
+    /// move to another song or place, ends the wait.
+    pub fn pressed_here(self: Arc<Self>, press: Press) -> bool {
+        let (held, took) = {
+            let mut i = self.inner.lock();
+            let Active::Awaiting(t) = &mut i.active else { return false };
+            match press {
+                Press::Play | Press::Toggle if !t.held => {
+                    t.held = true;
+                    (Some(t.id), true)
+                }
+                Press::Play => (None, true),
+                Press::Toggle | Press::Pause if t.held => {
+                    i.active.cancel_taking();
+                    (None, true)
+                }
+                Press::Next | Press::Previous | Press::Seek { .. } | Press::Jump { .. } if t.held => {
+                    i.active.cancel_taking();
+                    (None, false)
+                }
+                _ => return false,
+            }
+        };
+        if let Some(id) = held {
+            let me = self.clone();
+            self.spawn(async move {
+                me.tasks.sleep(Duration::from_micros(FORESEEN_US as u64)).await;
+                me.held_too_long(id);
+            });
+        } else {
+            self.keep_polling();
+        }
+        self.shown.changed();
+        took
+    }
+
+    /// Whether Play pressed here waits for the queue handed over: the player shows it buffering.
+    pub fn play_held(&self) -> bool {
+        self.inner.lock().active.taking().is_some_and(|t| t.held)
     }
 
     /// The account's other devices, nearby ones first; through the relay only while it answers.
@@ -3928,7 +3972,7 @@ impl Remote {
         }
     }
 
-    fn carry_out(self: &Arc<Self>, via: &Via, from: &str, id: u64, op: Op) -> Result<(), Refusal> {
+    fn carry_out(self: &Arc<Self>, via: &Via, from: &str, id: u64, mut op: Op) -> Result<(), Refusal> {
         let in_jam = matches!(via, Via::Relay(Some(_)) | Via::LanJam);
         if is_jam(&op) {
             let kick = match &op {
@@ -3981,6 +4025,7 @@ impl Remote {
                 }
             }
             let stale = i.active.taking().is_some_and(|t| t.from == from && t.rev != rev);
+            let held = i.active.taking().is_some_and(|t| t.held);
             let cancelled = i.active.cancel_taking();
             drop(i);
             if cancelled {
@@ -3988,6 +4033,11 @@ impl Remote {
             }
             if stale {
                 return Err(Refusal::Stale);
+            }
+            if held {
+                if let Op::Replace { play, .. } = &mut op {
+                    *play = true;
+                }
             }
         }
         // Said with the next state published, which shows what the player made of it.
@@ -4118,7 +4168,7 @@ impl Remote {
         let link = {
             let mut i = self.inner.lock();
             let link = i.peers.iter().find(|p| p.member.id == from).map_or(Link::Relay, |p| Link::Lan(p.base()));
-            i.active.take_back(PendingTransfer { from: from.clone(), id, rev });
+            i.active.take_back(PendingTransfer { from: from.clone(), id, rev, held: false });
             link
         };
         self.out(Out::send(link, Outgoing { to: Some(from), body: Some(Body::Command { id, op: Box::new(Op::Transfer { to: self.id.clone(), listen_handoff: true }) }), ..Default::default() }));
@@ -4143,6 +4193,23 @@ impl Remote {
         if released {
             self.retime();
             self.keep_polling();
+        }
+    }
+
+    /// Play was held for the queue asked for by command `id`, which has not come: it plays here.
+    fn held_too_long(self: &Arc<Self>, id: u64) {
+        let held = {
+            let mut i = self.inner.lock();
+            let held = matches!(&i.active, Active::Awaiting(t) if t.id == id && t.held);
+            if held {
+                i.active.cancel_taking();
+            }
+            held
+        };
+        if held {
+            self.keep_polling();
+            self.player.apply(Op::Play);
+            self.shown.changed();
         }
     }
 
@@ -4673,7 +4740,7 @@ mod tests {
     #[test]
     fn controls_taken_back_wait_for_the_queue_while_the_device_shows() {
         let mirror = |id: &str| Mirrored::new(id.into(), 0);
-        let taking = PendingTransfer { from: "desk".into(), id: 1, rev: 0 };
+        let taking = PendingTransfer { from: "desk".into(), id: 1, rev: 0, held: false };
         let mut a = Active::Here { discovering: true };
         a.set_mirror(Some(mirror("desk")));
         assert!(matches!(&a, Active::There(m) if m.id == "desk"), "a device mirrored ends the discovery");
