@@ -72,6 +72,7 @@
 "At least %@" = "Al menos %@";
 "At most %@" = "Como máximo %@";
 "August" = "agosto";
+"Australian Dollar" = "Dólar australiano";
 "AutoEQ curves" = "Curvas AutoEQ";
 "AutoEQ has no curve for that one, so it's left out of the list from now on." = "AutoEQ no tiene curva para ese, así que se queda fuera de la lista de ahora en adelante.";
 "AutoEQ measures headphones and publishes a correction curve for each: 850 kB from github.com, then searched on this iPod." = "AutoEQ mide auriculares y publica una curva de corrección para cada: 850 kB de github.com, luego buscado en este iPod.";
@@ -90,8 +91,10 @@
 "Between songs" = "Entre canciones";
 "Blends each song into the next, on the beat" = "Enlaza cada canción con la siguiente al ritmo de la música";
 "Both sides" = "Ambos lados";
+"British Pound" = "Libra británica";
 "Built in" = "Construido en";
 "Can't reach %@. Is it on this network, with remote control on?" = "No se puede llegar a %@. ¿Está en esta red, con control remoto encendido?";
+"Canadian Dollar" = "Dólar canadiense";
 "Cancel" = "Cancelar";
 "Card and receipts" = "Tarjeta y recibos";
 "Choose an amount" = "Elija una cantidad";
@@ -139,7 +142,9 @@
 "Crossfade (seconds)" = "Fundido entre canciones (segundos)";
 "Crossfade, AutoMix, queue" = "Fundido, AutoMix, cola";
 "Currency" = "Moneda";
+"Czech Koruna" = "Corona checa";
 "DJ" = "DJ";
+"Danish Krone" = "Corona danesa";
 "Database error. %@" = "Error de base de datos. %@";
 "Day" = "Día";
 "December" = "diciembre";
@@ -170,6 +175,7 @@
 "Ends %@" = "Finales %@";
 "Equalizer" = "Ecualizador";
 "Equalizer, volume, output" = "Equiparador, volumen, salida";
+"Euro" = "Euro";
 "Every month" = "Cada mes";
 "Exclude from mixes" = "Exclusión de mezclas";
 "Excluded from mixes" = "Excluido de mezclas";
@@ -232,6 +238,7 @@
 "Jam" = "Jam";
 "Jam · %@ · %@" = "Jam · %@ · %@";
 "January" = "enero";
+"Japanese Yen" = "Yen japonés";
 "Join" = "Unirse";
 "Join a Jam" = "Unirse a una Jam";
 "Joining…" = "Uniéndose…";
@@ -312,6 +319,7 @@
 "No profile yet" = "Todavía no hay perfil";
 "No profiles yet" = "Aún sin perfiles";
 "None" = "Ninguno";
+"Norwegian Krone" = "Corona noruega";
 "Not Now" = "Ahora no";
 "Not playing here" = "No se reproduce aquí";
 "Notch" = "Filtro de rechazo";
@@ -368,6 +376,7 @@
 "Plays from a plugin, which can’t run here" = "Reproduce de un complemento, que no puede ejecutar aquí";
 "Plays go to each one that’s on, whatever this profile plays from." = "Se envían las reproducciones a todos los servicios activos, sea cual sea la fuente de este perfil.";
 "Plugin" = "Complemento";
+"Polish Zloty" = "Esloti polaco";
 "Prefer word-timed lyrics" = "Preferir letras con tiempo de palabra";
 "Presets" = "Preajustes";
 "Previous" = "Anterior";
@@ -462,8 +471,10 @@
 "Sundays" = "domingos";
 "Support nori" = "Apoyar a nori";
 "Surprised" = "Sorprendido";
+"Swedish Krona" = "Corona sueca";
 "Swipe left" = "Gira a la izquierda";
 "Swipe right" = "Deslizar a la derecha";
+"Swiss Franc" = "Franco suizo";
 "System" = "Sistema";
 "Talking" = "Hablando";
 "Thank you" = "Gracias";
@@ -546,6 +557,7 @@
 "Try Again" = "Reintentar";
 "Tuesdays" = "martes";
 "Tune the sound for these headphones?" = "¿Ajustar el sonido para estos auriculares?";
+"US Dollar" = "Dólar estadounidense";
 "Undo" = "Deshacer";
 "Unfavorite" = "Quitar de favoritos";
 "Up next" = "El siguiente";
