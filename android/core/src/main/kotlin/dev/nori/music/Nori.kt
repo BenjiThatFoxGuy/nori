@@ -22,6 +22,7 @@ import dev.nori.music.settings.Settings
 import dev.nori.music.settings.serverList
 import dev.nori.music.settings.withServers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -77,6 +78,14 @@ class Nori private constructor(private val context: Context) {
 
     /** The rules the open profile's core last reported, by profile key: they change with the account. */
     val reportedRules: kotlinx.coroutines.flow.StateFlow<Pair<String, dev.nori.music.ffi.library.ProfileRules>?> = _reportedRules
+
+    /**
+     * The profile in use, by its key and its core, each time it opens: a group once its members are open
+     * with it ([rules] are then its own), and again after a member is added or removed. Collecting it opens
+     * the profile when nothing has yet.
+     */
+    val opens: kotlinx.coroutines.flow.Flow<Pair<String, Core>> =
+        openings(settings.prefs.map { it.activeServerId }, openedCore) { withContext(Dispatchers.IO) { runCatching { core } } }
     private val lazyHttp = lazy { Http(context) { group -> dev.nori.music.ffi.settings.groupMembers(settings.value.servers, group) }.also { it.configure(settings.value.server) } }
     private val lazySources = lazy { MediaSources(context, ::client, http, settings) }
 

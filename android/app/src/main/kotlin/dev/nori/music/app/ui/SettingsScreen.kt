@@ -314,10 +314,12 @@ fun SettingsScreen(vm: SettingsViewModel) {
     var query by remember { mutableStateOf("") }
     val res = androidx.compose.ui.platform.LocalResources.current
     val config = LocalConfiguration.current
+    // The parts the profile's rules open, which grow as a group's members open.
+    val reported by vm.reportedRules.collectAsStateWithLifecycle()
     // Titles first, then anything whose explanation mentions it, asked once per change of the query (or
     // of the language).
-    val hits = remember(query, config) { if (query.isBlank()) emptyList() else vm.searchSettings(query, res) }
-    val groups = remember(config) { vm.settingsGroups(res) }
+    val hits = remember(query, config, reported) { if (query.isBlank()) emptyList() else vm.searchSettings(query, res) }
+    val groups = remember(config, reported) { vm.settingsGroups(res) }
     val perf = dev.nori.music.app.PerfHooks.recorder != null
     val supported = remember { dev.nori.music.ffi.supportService() != null }
     Column {
@@ -375,8 +377,9 @@ fun SettingsGroupScreen(vm: SettingsViewModel, id: String, highlight: String = "
     LaunchedEffect(id, p.activeServerId) { if (id == "servers") vm.loadMusicFolders() }
     val res = androidx.compose.ui.platform.LocalResources.current
     val config = LocalConfiguration.current
-    // Built once for the whole page, again only when the settings, its facts or the language change.
-    val page = remember(id, p, facts, config) { vm.settingsPage(id, p, facts, res) } ?: return
+    val reported by vm.reportedRules.collectAsStateWithLifecycle()
+    // Built once for the whole page, again only when the settings, its facts, the profile's rules or the language change.
+    val page = remember(id, p, facts, config, reported) { vm.settingsPage(id, p, facts, res) } ?: return
     val scroll = rememberScrollState()
     var target by remember { mutableIntStateOf(-1) }
     LaunchedEffect(target) { if (target >= 0) scroll.animateScrollTo((scroll.value + target - 400).coerceAtLeast(0)) }

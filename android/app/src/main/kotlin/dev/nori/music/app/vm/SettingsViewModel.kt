@@ -257,12 +257,13 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
     /** The groups the root of Settings lists, in [res]'s language. */
     fun settingsGroups(res: android.content.res.Resources): List<SettingsGroup> = dev.nori.music.app.vm.settingsGroups(res, nori.rules.settings)
 
-    private var search: Pair<android.content.res.Resources, SettingsSearch>? = null
+    private var search: Triple<android.content.res.Resources, List<dev.nori.music.ffi.settings.SettingsPart>, SettingsSearch>? = null
 
-    /** The rows whose title (first) or words (after) contain [query]; the index is built once per [res]. */
+    /** The rows whose title (first) or words (after) contain [query]; the index is built once per [res] and the parts the rules open. */
     fun searchSettings(query: String, res: android.content.res.Resources): List<SettingsHit> {
-        val s = search?.takeIf { it.first === res }?.second
-            ?: SettingsSearch(res, prefs.value, nori.settings.core.settingsState(false, false), settingsFacts.value, nori.rules.settings).also { search = res to it }
+        val parts = nori.rules.settings
+        val s = search?.takeIf { it.first === res && it.second == parts }?.third
+            ?: SettingsSearch(res, prefs.value, nori.settings.core.settingsState(false, false), settingsFacts.value, parts).also { search = Triple(res, parts, it) }
         return s.find(query)
     }
 
