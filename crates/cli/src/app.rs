@@ -2808,19 +2808,18 @@ impl App {
             (Req::Stats { .. }, Err(e)) => self.stats.page = Load::Failed(e),
             (Req::DownloadsSize, Ok(Data::DownloadsSize(bytes))) => self.library.downloads_bytes = Some(bytes),
             (Req::DownloadsSize, Err(_)) => self.dirty = false,
-            (Req::Downloads, Ok(Data::Downloads(d))) => {
+            (Req::Downloads | Req::DownloadProgress { .. }, Ok(Data::Downloads(d))) => {
                 self.downloads_at = d.refresh_at();
                 self.downloads = Load::Ready(d);
             }
-            (Req::DownloadProgress, Ok(Data::DownloadProgress(s, failures))) => match &mut self.downloads {
-                Load::Ready(d) if d.finished == s.finished.len() => {
+            (Req::DownloadProgress { .. }, Ok(Data::DownloadProgress(s, failures))) => {
+                if let Load::Ready(d) = &mut self.downloads {
                     let s = *s;
                     (d.active, d.queued, d.failed, d.failures) = (s.active, s.queued, s.failed, failures);
                     self.downloads_at = d.refresh_at();
                 }
-                _ => self.cmds.push(Cmd::Load(Req::Downloads)),
-            },
-            (Req::Downloads | Req::DownloadProgress, Err(e)) => self.downloads = Load::Failed(e),
+            }
+            (Req::Downloads | Req::DownloadProgress { .. }, Err(e)) => self.downloads = Load::Failed(e),
             (Req::Work, Ok(Data::Work(w))) => {
                 self.work_at = w.is_some().then(|| Instant::now() + WORK_EVERY);
                 self.work = w;
@@ -2958,7 +2957,8 @@ impl App {
         if self.downloads_at.is_some_and(|t| t <= now) {
             self.downloads_at = None;
             if self.view == View::Downloads {
-                self.cmds.push(Cmd::Load(Req::DownloadProgress));
+                let ask = self.downloads.ready().map_or(Req::Downloads, |d| Req::DownloadProgress { finished: d.finished });
+                self.cmds.push(Cmd::Load(ask));
             }
         }
     }

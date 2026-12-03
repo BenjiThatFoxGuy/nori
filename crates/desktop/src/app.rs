@@ -597,6 +597,9 @@ pub struct App {
     shelf_songs: Vec<Vec<Song>>,
     /// The song card whose menu is open, by its song's id (list 5): found again where Home moved it.
     card_song: Option<String>,
+    /// How many of this session's downloads were done when the Downloads page read what is downloaded:
+    /// it reads that again only once more are.
+    downloads_finished: Option<usize>,
     /// The row of each of Home's sections; None for a source's own shelf.
     shelf_rows: Vec<Option<nori_core::settings::HomeRow>>,
     /// The Home row shown whole (Show all), read a page at a time.
@@ -1117,6 +1120,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
             scrobbler_approved: None,
             shelf_songs: Vec::new(),
             card_song: None,
+            downloads_finished: None,
             shelf_rows: Vec::new(),
             row_view: None,
             home_parts: Default::default(),
@@ -2257,6 +2261,7 @@ impl App {
             View::Downloads => {
                 self.songs.clear();
                 self.show_songs();
+                self.downloads_finished = None;
                 Some(Req::Page(PageAsk::Downloads))
             }
             View::Stats => {
@@ -2800,15 +2805,14 @@ impl App {
                 show_stats(&ui, &page, self.stats_server);
             }
             Data::Downloads(d, failures) if ui.get_view() == View::Downloads => {
-                let s = &d.sections;
-                ui.set_downloads_line(words::download_queue(s.active.len() + s.queued.len(), s.failed.len()).into());
-                let failed: Vec<SharedString> = s.failed.iter().zip(failures).map(|(song, why)| format!("{} · {}", song.title, words::download_failure(why)).into()).collect();
-                ui.set_failed_downloads(ModelRc::new(VecModel::from(failed)));
+                download_sections_shown(&ui, &d.sections, failures);
+                self.downloads_finished = Some(d.sections.finished.len());
                 ui.set_downloaded_albums(cards(d.stored.albums.iter().map(album_card)));
                 self.songs = d.stored.songs;
                 ui.set_more_songs(false);
                 self.show_songs();
             }
+            Data::DownloadProgress(s, failures) if ui.get_view() == View::Downloads => download_sections_shown(&ui, &s, failures),
             Data::Page(PageGot::Genre { songs, cover }) if shown => {
                 let Req::Page(PageAsk::Genre(name)) = req else { return };
                 ui.set_page_title(name.as_str().into());
@@ -2819,7 +2823,7 @@ impl App {
                 self.show_page_songs();
             }
             Data::Page(PageGot::ArtistAbout(a)) if shown => show_about(&ui, &a),
-            Data::Downloads(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade(_) | PageGot::Downloads(_) | PageGot::Stats { .. }) => {}
+            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade(_) | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
         }
     }
 
@@ -5196,9 +5200,11 @@ impl App {
                 ui.set_working(false);
             }
         }
-        // The Downloads page follows them, read from this computer's store.
+        // The Downloads page follows them, read from this computer's store: what is downloaded only once
+        // more is.
         if ui.get_view() == View::Downloads {
-            self.on_session(|s| s.load(Req::Page(PageAsk::Downloads)));
+            let ask = self.downloads_finished.map_or(PageAsk::Downloads, |finished| PageAsk::DownloadProgress { finished });
+            self.on_session(|s| s.load(Req::Page(ask)));
         }
     }
 
@@ -7152,6 +7158,13 @@ fn place_of(songs: &[Song], i: usize, id: &str) -> Option<usize> {
         return Some(i);
     }
     songs.iter().position(|s| s.id == id)
+}
+
+/// The Downloads page's line and failed songs, as the downloads stand.
+fn download_sections_shown(ui: &AppWindow, s: &nori_core::transfers::DownloadSections, failures: Vec<Option<nori_core::transfers::DownloadFailure>>) {
+    ui.set_downloads_line(words::download_queue(s.active.len() + s.queued.len(), s.failed.len()).into());
+    let failed: Vec<SharedString> = s.failed.iter().zip(failures).map(|(song, why)| format!("{} · {}", song.title, words::download_failure(why)).into()).collect();
+    ui.set_failed_downloads(ModelRc::new(VecModel::from(failed)));
 }
 
 fn position_shown(ui: &AppWindow, player: Option<&PlayerBar>, position_ms: i32) {

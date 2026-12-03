@@ -1761,14 +1761,13 @@ fn downloads_refresh_in_sight_with_progress_only() {
     let due = a.next_wake(now).expect("in sight: the refresh is due");
     a.cmds.clear();
     a.tick(due);
-    assert!(matches!(a.cmds.last(), Some(Cmd::Load(Req::DownloadProgress))), "a tick reads progress, not the stored library");
+    assert!(matches!(a.cmds.last(), Some(Cmd::Load(Req::DownloadProgress { finished: 0 }))), "a tick reads progress, not the stored library");
 
-    let sections = |finished: Vec<Song>| Box::new(DownloadSections { active: vec![song.clone()], queued: vec![], failed: vec![], finished });
+    let sections = Box::new(DownloadSections { active: vec![], queued: vec![song.clone()], failed: vec![], finished: vec![] });
     a.cmds.clear();
-    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections(vec![]), vec![]))));
-    assert!(a.cmds.is_empty() && a.downloads_at.is_some(), "same finished count: no library read, the next tick set");
-    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections(vec![song.clone()]), vec![]))));
-    assert!(matches!(a.cmds.last(), Some(Cmd::Load(Req::Downloads))), "a song finished: the stored library is read again");
+    a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, vec![]))));
+    assert!(a.cmds.is_empty() && a.downloads_at.is_some(), "progress shown, the next tick set");
+    assert!(a.downloads.ready().is_some_and(|d| d.queued.len() == 1 && d.active.is_empty()), "the queue as it stands");
 }
 
 #[test]
@@ -4812,7 +4811,7 @@ fn downloads_show_the_reason_for_each_failed_song() {
     a.handle(Msg::Data(Req::Downloads, Ok(Data::Downloads(Box::default()))));
     let failed = [("1", "Blue"), ("2", "Rain")].into_iter().map(|(id, title)| Song { id: id.into(), title: title.into(), ..Default::default() }).collect();
     let sections = Box::new(DownloadSections { active: vec![], queued: vec![], failed, finished: vec![] });
-    a.handle(Msg::Data(Req::DownloadProgress, Ok(Data::DownloadProgress(sections, vec![Some(DownloadFailure::NotFound), Some(DownloadFailure::Storage)]))));
+    a.handle(Msg::Data(Req::DownloadProgress { finished: 0 }, Ok(Data::DownloadProgress(sections, vec![Some(DownloadFailure::NotFound), Some(DownloadFailure::Storage)]))));
     let drawn = draw(&mut a, 120, 30);
     assert!(drawn.contains("Blue · Song file missing") && drawn.contains("Rain · Could not save the file"), "{drawn}");
 }
