@@ -61,6 +61,8 @@ import kotlinx.coroutines.withContext
  */
 @UnstableApi
 class PlaybackService : MediaLibraryService() {
+    override fun attachBaseContext(base: android.content.Context) = super.attachBaseContext(Nori.get(base).language.around(base))
+
     companion object {
         const val CMD_SLEEP = "nori.sleep"
         const val CMD_TUNING = "nori.tuning"
@@ -170,7 +172,7 @@ class PlaybackService : MediaLibraryService() {
     private val main = Handler(Looper.getMainLooper())
     private val served = LruCache<String, MediaItem>(500)
     /** The car's tree as media3 items. */
-    private val car by lazy { CarTree(this) }
+    private val car by lazy { CarTree(this, nori.language) }
     /** How many tabs the car shows at its root, as it last said (Android Auto: four). */
     @Volatile private var rootLimit = 4
     private val saveQueue = Runnable { persistQueue(push = false) }
@@ -641,7 +643,7 @@ class PlaybackService : MediaLibraryService() {
         val glyph = b.glyph?.let(::glyphIcon)
         return CommandButton.Builder(if (glyph != null) CommandButton.ICON_UNDEFINED else icon)
             .apply { (glyph ?: drawn)?.let(::setCustomIconResId) }
-            .setDisplayName(b.label ?: said?.let(::getString).orEmpty())
+            .setDisplayName(b.label ?: said?.let { nori.language.words.getString(it) }.orEmpty())
             .setSessionCommand(command).setSlots(*slots).build()
     }
 
@@ -1166,7 +1168,7 @@ class PlaybackService : MediaLibraryService() {
         val q = nori.session.playlistNow()
         if (q.songs.isEmpty()) return
         val host = nori.remotes.jam.value?.members?.firstOrNull { it.role == dev.nori.music.ffi.remote.Role.HOST }?.name
-        val jam = host?.let { getString(R.string.jam_sub, it) }
+        val jam = host?.let { nori.language.words.getString(R.string.jam_sub, it) }
         player.showFollowingQueue(held(q.songs).map { it.inJam(jam) }, q.index.toInt())
     }
 
@@ -1509,16 +1511,16 @@ class PlaybackService : MediaLibraryService() {
     private fun signedOut(): androidx.media3.session.SessionError {
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE) }
         val extras = Bundle().apply {
-            putString(androidx.media3.session.MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT, getString(R.string.car_open_nori))
+            putString(androidx.media3.session.MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_LABEL_COMPAT, nori.language.words.getString(R.string.car_open_nori))
             open?.let { putParcelable(androidx.media3.session.MediaConstants.EXTRAS_KEY_ERROR_RESOLUTION_ACTION_INTENT_COMPAT, it) }
         }
-        return androidx.media3.session.SessionError(androidx.media3.session.SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, getString(R.string.car_signed_out), extras)
+        return androidx.media3.session.SessionError(androidx.media3.session.SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, nori.language.words.getString(R.string.car_signed_out), extras)
     }
 
     private fun <T : Any> failure(e: androidx.media3.session.SessionError, params: LibraryParams?): LibraryResult<T> =
         if (params != null) LibraryResult.ofError<T>(e, params) else LibraryResult.ofError<T>(e)
 
-    private fun unreachable() = androidx.media3.session.SessionError(androidx.media3.session.SessionError.ERROR_IO, getString(R.string.car_unreachable))
+    private fun unreachable() = androidx.media3.session.SessionError(androidx.media3.session.SessionError.ERROR_IO, nori.language.words.getString(R.string.car_unreachable))
 
 }
 

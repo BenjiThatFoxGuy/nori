@@ -122,6 +122,8 @@ class DownloadSourceUnavailable : Exception()
 @UnstableApi
 class Downloads(
     private val context: Context,
+    /** The words of its notifications, in the app's language. */
+    private val language: dev.nori.music.AppLanguage,
     private val coreOf: () -> Core,
     private val clientOf: () -> Client,
     /** The core when the profile is open, else null: what the main thread asks ([dev.nori.music.Nori.coreNow]). */
@@ -707,7 +709,7 @@ class Downloads(
                 // Nothing left: the service is on its way out, and the batch's own summary (its own id,
                 // so stopping the service does not take it) says how it went. No bar here.
                 .setSmallIcon(R.drawable.ic_stat_done)
-                .setContentTitle(context.getString(R.string.notice_complete))
+                .setContentTitle(language.words.getString(R.string.notice_complete))
                 .setContentIntent(openDownloads(context))
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
@@ -717,7 +719,7 @@ class Downloads(
         }
         val (current, album, artist, cover) = (DownloadsJni.noticeFacts(DownloadsJni.h, noticeFacts) ?: "\n\n\n").split('\n', limit = 4)
         val kind = NoticeKind.entries[noticeFacts[0].toInt()]
-        val res = context.resources
+        val res = language.words
         val words = noticeWords(res, kind, current, album, artist, noticeFacts)
         val permille = noticeFacts[3].toInt()
         val picture = cover(cover)
@@ -782,7 +784,7 @@ class Downloads(
     }
 
     /** "42 %": the bar's share as the status bar's chip says it. */
-    private fun percent(permille: Int) = context.getString(R.string.notice_chip_percent, permille / 10)
+    private fun percent(permille: Int) = language.words.getString(R.string.notice_chip_percent, permille / 10)
 
     /** A notification of work under way: [icon] in the status bar, [words], and the [picture] of what it works on. */
     private fun working(context: Context, icon: Int, words: NoticeWords, picture: android.graphics.Bitmap?) =
@@ -857,7 +859,7 @@ class Downloads(
             if (wasWorking) nm.cancel(DOWNLOAD_RESULT_NOTIFICATION)
             return
         }
-        val res = context.resources
+        val res = language.words
         val (done, failedCount) = facts[2] to facts[3]
         val failed = failedCount > 0
         val title = when (SummaryTitle.entries[facts[0]]) {
@@ -889,7 +891,7 @@ class Downloads(
      * now on, shown under [id] at [now].
      */
     private fun workingNotification(p: dev.nori.music.ffi.transfers.Processing, id: Int, now: Long): Notification {
-        val res = context.resources
+        val res = language.words
         val title = when {
             p.lyrics > 0 -> res.getQuantityString(R.plurals.summary_finding_lyrics, p.lyrics, p.lyrics)
             p.analysing > 0 -> res.getQuantityString(R.plurals.summary_analysing, p.analysing, p.analysing)
@@ -1147,6 +1149,7 @@ const val DOWNLOAD_RESULT_NOTIFICATION = 2002
 
 @UnstableApi
 class DownloadWorker : DownloadService(DOWNLOAD_NOTIFICATION, 1000L, CHANNEL, androidx.media3.exoplayer.R.string.exo_download_notification_channel_name, 0) {
+    override fun attachBaseContext(base: Context) = super.attachBaseContext(Nori.get(base).language.around(base))
     override fun getDownloadManager(): DownloadManager = Nori.get(this).downloads.manager
     override fun getScheduler(): Scheduler? = null
 

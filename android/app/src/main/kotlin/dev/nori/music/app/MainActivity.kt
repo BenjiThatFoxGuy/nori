@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
             // configuration is made from, so the layout follows the phone as well as the language.
             val config = androidx.compose.ui.platform.LocalConfiguration.current
             val localized = androidx.compose.runtime.remember(prefs.language, config) {
-                dev.nori.music.app.ui.Say.localizedContext(this, config, prefs.language).also {
+                dev.nori.music.AppLanguage.localized(this, config, prefs.language).also {
                     dev.nori.music.app.ui.Say.use(it.resources)
                     dev.nori.music.net.Failures.use(it.resources)
                 }

@@ -37,6 +37,8 @@ import dev.nori.music.settings.loggedIn
 @OptIn(UnstableApi::class)
 class Nori private constructor(private val context: Context) {
     val settings = Settings(context)
+    /** Words said outside a screen (notifications, the car, widgets, a jam's) in the app's language. */
+    val language = AppLanguage(context) { settings.value.language }
 
     /** The app's queue: the list, its songs, its rules. Every profile's core works over it. */
     val session = Session(settings.core)
@@ -221,8 +223,8 @@ class Nori private constructor(private val context: Context) {
     }
 
     val library = Library(::core, ::client, { coreNow }, { clientNow }) { downloads.kept(it) }
-    val downloads = Downloads(context, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
-    val dac = BitPerfect(context)
+    val downloads = Downloads(context, language, ::core, ::client, { coreNow }, { analyses }, lazySources, settings) { http.watch }
+    val dac = BitPerfect(context, language)
     private val pluginScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     val outputs = Outputs(context, settings.core, { name, connected -> pluginScope.launch { logged("plugins: output $name") { plugins.device(name, connected) } } }) { plugins.hears(dev.nori.music.ffi.plugins.Hook.DEVICE_CONNECTED) }
     val widgets = dev.nori.music.playback.PlacedWidgets(context)
@@ -251,7 +253,7 @@ class Nori private constructor(private val context: Context) {
     suspend fun joinJam(link: String): dev.nori.music.ffi.JamJoin = withContext(Dispatchers.IO) {
         val joined = lifted { dev.nori.music.ffi.jamJoin(transport, settings.core, remotes.peek(), link, dev.nori.music.remote.Remotes.deviceName(context)) }
         if (joined is dev.nori.music.ffi.JamJoin.Joined) {
-            val guest = dev.nori.music.ffi.jamProfile(joined.pass, settings.value.server, dev.nori.music.ffi.settings.newServerId(), context.getString(dev.nori.music.core.R.string.jam_profile))
+            val guest = dev.nori.music.ffi.jamProfile(joined.pass, settings.value.server, dev.nori.music.ffi.settings.newServerId(), language.words.getString(dev.nori.music.core.R.string.jam_profile))
             dev.nori.music.ffi.jamJoining(settings.core)
             withContext(Dispatchers.Main) { activate(guest) }
         }
