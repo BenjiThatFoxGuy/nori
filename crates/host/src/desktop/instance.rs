@@ -6,7 +6,8 @@
 //! program on the port has seen; the launch then sends the server it names, or `none`; the holder
 //! answers `shown` or `ending`. No app runs on the directory without its lock: a launch not told `shown`
 //! by a holder that proved itself (the holder ending, its port closed or taken by another program) waits
-//! for the lock to come free, and opens nothing if it does not.
+//! for the lock to come free, and opens nothing if it does not. Only a file system that locks nothing lets
+//! the app run without it.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
@@ -47,6 +48,9 @@ pub enum Claim {
     Shown,
     /// The app running on the directory neither showed its window nor let the directory go.
     Unanswered,
+    /// The directory's file system locks no files (some network shares): the app runs without the lock,
+    /// as before 1.3.0.
+    Unlocked(io::Error),
 }
 
 /// The directory's app lock and the port later launches ask on.
@@ -89,7 +93,9 @@ pub fn claim(data: &Path, server: Option<&GivenServer>) -> io::Result<Claim> {
 /// window to let the directory go; holding the directory, it gives each later launch `answer` to ask.
 fn claim_waiting(data: &Path, server: Option<&GivenServer>, answer: Duration, end: Duration) -> io::Result<Claim> {
     let port = port_file(data)?;
-    port.lock()?;
+    if let Err(e) = port.lock() {
+        return Ok(Claim::Unlocked(e));
+    }
     // Unlocked when this returns, however it returns.
     let mut port = Locked(port);
     let lock = OpenOptions::new().write(true).create(true).truncate(false).open(data.join(LOCK))?;
@@ -107,7 +113,7 @@ fn claim_waiting(data: &Path, server: Option<&GivenServer>, answer: Duration, en
                 },
             }
         }
-        Err(TryLockError::Error(e)) => return Err(e),
+        Err(TryLockError::Error(e)) => return Ok(Claim::Unlocked(e)),
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let (ask, proof) = (token(), token());
@@ -343,6 +349,7 @@ mod tests {
             Claim::Held(_) => "held",
             Claim::Shown => "shown",
             Claim::Unanswered => "unanswered",
+            Claim::Unlocked(_) => "unlocked",
         }
     }
 
