@@ -315,7 +315,7 @@ pub struct Notice {
 type Hears = Box<dyn Fn(Notice) + Send + Sync>;
 
 /// Where a client opens a plugin's sign-in page: the plugin's id and the page's address.
-type SignsIn = Box<dyn Fn(String, String) + Send + Sync>;
+type SignsIn = Box<dyn Fn(String, String, String) + Send + Sync>;
 
 /// What a desktop client does with what plugins say: the open session takes the settings laid anew and
 /// the plugins' controls; notices go to the client that hears them ([`Watched::hear`]), sign-in pages
@@ -399,8 +399,9 @@ impl Watched {
         *self.casts.lock().expect("not poisoned") = Some(Box::new(to));
     }
 
-    /// Opens plugins' sign-in pages with `open`, from whatever thread a plugin runs on.
-    pub fn sign_in_with(&self, open: impl Fn(String, String) + Send + Sync + 'static) {
+    /// Opens plugins' sign-in pages with `open` (the plugin, the profile whose account it signs in, the
+    /// page; see [`crate::session::Handle::sign_in_account`]), from whatever thread a plugin runs on.
+    pub fn sign_in_with(&self, open: impl Fn(String, String, String) + Send + Sync + 'static) {
         *self.signs_in.lock().expect("not poisoned") = Some(Box::new(open));
     }
 
@@ -506,10 +507,10 @@ impl nori_plugins::Client for Watched {
             s.pressed(press);
         }
     }
-    fn sign_in(&self, id: String, url: String) -> bool {
+    fn sign_in(&self, id: String, profile: String, url: String) -> bool {
         let opens = self.signs_in.lock().expect("not poisoned");
         if let Some(open) = opens.as_ref() {
-            open(id, url);
+            open(id, profile, url);
         }
         opens.is_some()
     }

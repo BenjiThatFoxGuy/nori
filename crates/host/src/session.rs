@@ -1479,6 +1479,18 @@ impl Handle {
         &self.account
     }
 
+    /// The account a plugin's sign-in page signs in for saved profile `profile`: this session's own, or a
+    /// member's of its group, through the member's own client; None for any other profile.
+    pub fn sign_in_account(&self, profile: &str) -> Option<crate::account::Account> {
+        let settings = &self.core.session.settings;
+        if settings.current()?.active_server_id == profile {
+            return Some(self.account.clone());
+        }
+        let member = self.client.in_source(&Some(profile.into())).ok()?;
+        let out = self.out.clone();
+        Some(crate::account::Account::new(member, settings.clone(), profile.into(), Box::new(move || out(Said::Pictured))))
+    }
+
     /// What the app offers over the profile (a guest's: the host's library, read only), as the core
     /// has it now.
     pub fn rules(&self) -> ProfileRules {

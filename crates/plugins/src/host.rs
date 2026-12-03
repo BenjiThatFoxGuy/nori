@@ -121,8 +121,9 @@ pub trait Side: Send + Sync {
     fn pressed(&self, _press: nori_model::deciders::Press) {}
     /// A plugin asks the player to do `c` (it may: its manifest says so).
     fn control(&self, _c: crate::Control) {}
-    /// Opens plugin `id`'s provider's sign-in page at `url`; false where the client has none.
-    fn sign_in(&self, _id: &str, _url: &str) -> bool {
+    /// Opens plugin `id`'s provider's sign-in page at `url`, for its account of profile `profile`; false
+    /// where the client has none.
+    fn sign_in(&self, _id: &str, _profile: &str, _url: &str) -> bool {
         false
     }
     /// Keep on only these wake receivers.

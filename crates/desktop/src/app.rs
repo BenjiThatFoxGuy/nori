@@ -1293,7 +1293,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor) -> Rc<RefC
         let tx = a.tx.clone();
         a.root.plugins().watched.hear_casts(move |_| tx.send(Msg::Cast));
         let tx = a.tx.clone();
-        a.root.plugins().watched.sign_in_with(move |plugin, url| tx.send(Msg::PluginSignIn { plugin, url }));
+        a.root.plugins().watched.sign_in_with(move |plugin, profile, url| tx.send(Msg::PluginSignIn { plugin, profile, url }));
         if let Some((safe, names)) = a.root.safe_start() {
             a.say(&words::plugins_safe(&safe, &names), true);
         }
@@ -5871,8 +5871,14 @@ impl App {
                 self.say(&words::plugins_updated(&named), false);
                 self.plugins_read();
             }
-            Msg::PluginSignIn { plugin, url } => {
-                if self.sign_in.shown == SignInShown::Closed {
+            Msg::PluginSignIn { plugin, profile, url } => {
+                // The account of the profile the plugin serves: the session's, or a member's of its group.
+                let Some(account) = self.session.as_ref().and_then(|s| s.sign_in_account(&profile)) else { return };
+                let Some(prefs) = self.root.app.settings.current() else { return };
+                let Some(saved) = prefs.servers.iter().find(|s| s.id == profile).cloned() else { return };
+                let shown_on = self.sheet_profile().map(|p| p.id);
+                self.apart = (prefs.active_server_id != profile).then_some((account, saved));
+                if self.sign_in.shown == SignInShown::Closed || shown_on.as_deref() != Some(profile.as_str()) {
                     self.offer_sign_in(SignInEvent::Offer { ended: false });
                 }
                 self.sign_in_page(nori_core::settings::ServerKind::Plugin { id: plugin }, Some(url));
