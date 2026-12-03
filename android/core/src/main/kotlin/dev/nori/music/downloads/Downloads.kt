@@ -330,14 +330,11 @@ class Downloads(
     }
 
     /**
-     * Profile [owner] is gone: its downloads leave media3's queue and their files the download cache, finished
-     * ones too. A download named before 1.3 names no profile and stays.
+     * A removed profile's downloads, saved under [names] (the core's `profile_forget`), leave media3's queue and
+     * their files the download cache, finished ones too.
      */
-    fun forget(owner: String) = io.execute {
-        val names = runCatching {
-            DefaultDownloadIndex(sources.database).getDownloads().use { c -> buildList { while (c.moveToNext()) c.download.request.id.takeIf { downloadOwner(it) == owner }?.let(::add) } }
-        }.getOrElse { Log.w(TAG, "could not read the downloads of a removed profile", it); return@execute }
-        if (names.isEmpty()) return@execute
+    fun forget(names: List<String>) {
+        if (names.isEmpty()) return
         main.post {
             runCatching {
                 DownloadService.start(context, DownloadWorker::class.java)

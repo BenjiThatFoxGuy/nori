@@ -1380,6 +1380,38 @@ pub fn download_owner(name: &str) -> Option<String> {
     ItemKey::from_text(name).source
 }
 
+/// Forgets removed profile `server`'s rows in the database at `db_path`, its downloads with them, and says
+/// the names their files are saved under: the client deletes those files ([`profile_files`]).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn profile_forget(db_path: String, server: String) -> nori_model::Result<Vec<String>> {
+    let c = nori_db::open(&db_path, &server)?;
+    let names = profile_files(&c, &server)?;
+    nori_db::forget_server(&c, &server)?;
+    Ok(names)
+}
+
+/// The names of profile `server`'s downloads that no other profile's row names. A row from before 1.3 whose
+/// name is not settled may be saved under either name ([`Held::unsettled`]); a song's id alone is another
+/// profile's too where one of its rows has that id and is named by it, or not settled.
+fn profile_files(c: &Connection, server: &str) -> rusqlite::Result<Vec<String>> {
+    let mut st = c.prepare(
+        "SELECT id, named, EXISTS(SELECT 1 FROM downloads o WHERE o.server<>d.server AND o.id=d.id AND coalesce(o.named, 0)=0)
+         FROM downloads d WHERE server=?1",
+    )?;
+    let rows = st.query_map([server], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, bool>(2)?)))?;
+    let mut names = Vec::new();
+    for (id, named, shared) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+        let named = Named::of_stored(named);
+        if named != Some(Named::Song) {
+            names.push(download_name(&id, server));
+        }
+        if named != Some(Named::Owner) && !shared {
+            names.push(id);
+        }
+    }
+    Ok(names)
+}
+
 /// A name a download from before 1.3 may be saved under, asked of the platform's store: `whole`, a
 /// finished file (the row says it finished), else a part, its own bytes so far. Another account's finished
 /// file of the same name is no waiting download's part.
@@ -2154,6 +2186,25 @@ mod tests {
         let slot = t.open(&ItemKey::own("a"), 0);
         assert!(t.note(-1, 1000, 500, 10).is_nan());
         assert_eq!(t.slots[slot as usize].as_ref().map(|s| s.bytes), Some(0));
+    }
+
+    #[test]
+    fn a_removed_profiles_files_are_its_own_names() {
+        let c = nori_db::open("", "a").unwrap();
+        let add = |server: &str, id: &str, named: Option<i64>| {
+            c.execute("INSERT INTO downloads(server, id, ts, named) VALUES(?1, ?2, 0, ?3)", rusqlite::params![server, id, named]).unwrap();
+        };
+        add("a", "own", Some(1));
+        add("a", "bare", Some(0));
+        add("a", "both", Some(0));
+        add("b", "both", None);
+        add("a", "unsettled", None);
+        add("b", "theirs", Some(1));
+        let mut names = profile_files(&c, "a").unwrap();
+        names.sort();
+        let mut want = vec![download_name("own", "a"), "bare".to_string(), download_name("unsettled", "a"), "unsettled".to_string()];
+        want.sort();
+        assert_eq!(names, want, "a song's id another profile's row may name stays");
     }
 
     #[test]
