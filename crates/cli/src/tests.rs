@@ -4903,3 +4903,31 @@ fn a_double_click_is_timed_by_the_clicks() {
         assert_eq!(a.cmds.iter().any(|c| matches!(c, Cmd::Play { .. })), plays, "clicks read {apart} ms apart: {:?}", a.cmds);
     }
 }
+
+/// Playback waiting for the server says so, as 1.1.1 did and Android and the iPod do; so does the queue
+/// going on with the downloads once the server dropped, once, as it starts.
+#[test]
+fn the_player_says_when_it_waits_or_plays_downloads() {
+    let mut a = app();
+    a.song = Some(song("1", "One", 200));
+    a.now.state = State::Paused;
+    a.handle(Msg::Engine(nori_engine::Event::Waiting(true)));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Waiting for the server…"), "{s}");
+    dump("note-waiting", &s);
+
+    let mut a = app();
+    a.song = Some(song("1", "One", 200));
+    a.now.state = State::Playing;
+    a.now.at = moment();
+    let queue = |bridging| nori_core::playlist::PlaylistView { bridging, ..queue_of(4, 0) };
+    a.queue_now(queue(false));
+    assert!(a.note.is_none(), "nothing to say while the server answers");
+    a.queue_now(queue(true));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Playing downloads until you’re online"), "{s}");
+    dump("note-bridging", &s);
+    a.note = None;
+    a.queue_now(queue(true));
+    assert!(a.note.is_none(), "said once, as it starts");
+}

@@ -894,6 +894,8 @@ fn told(s: &Said) -> Option<Value> {
             };
             json!({ "kind": "playbackError", "song": id.as_ref().map(|id| id.text()), "error": { "kind": kind, "detail": message } })
         }
+        // The song waits for the server, which the engine keeps asking.
+        Said::Engine(Event::Waiting(true)) => json!({ "kind": "waiting" }),
         Said::Engine(_) => json!({ "kind": "engine" }),
         // Told with its timing as it is kept (`Nori::show_lyrics`).
         Said::Lyrics(_) => return None,

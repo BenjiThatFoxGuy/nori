@@ -2623,8 +2623,10 @@ impl App {
             Event::Title(t) => self.say(format!("On air: {t}"), false),
             Event::Mixing(on) => self.now.mixing = on,
             Event::MixOut(m) => self.now.mix_out = m,
+            Event::Waiting(true) => self.say(crate::text::waiting_for_server(), true),
+            // Why playback stopped is the error before it, kept on screen; bridging shows with the queue.
             // How a jam's host is followed is the core's jam controls' to show.
-            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(_) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
+            Event::Stopped { .. } | Event::Bridge { .. } | Event::Waiting(false) | Event::Position { .. } | Event::Placed { .. } | Event::Awake(_) | Event::Following(_) | Event::LongPause | Event::Focus(_) => {}
         }
     }
 
@@ -4271,6 +4273,14 @@ impl App {
     /// Takes the engine's status.
     pub fn follow_now(&mut self, n: Now) {
         self.now = n;
+    }
+
+    /// Takes the queue as it stands; once the server dropped and it went on with the downloads, says so.
+    pub fn queue_now(&mut self, q: PlaylistView) {
+        if q.bridging && !self.queue.as_ref().is_some_and(|old| old.bridging) {
+            self.say(crate::text::bridging(), false);
+        }
+        self.queue = Some(q);
     }
 
     /// The session closed: nothing plays any more, and signing in is what is left.

@@ -5467,6 +5467,7 @@ impl App {
                         self.advancing();
                     }
                     Event::Error { kind, .. } => self.say(words::playback_error(*kind), true),
+                    Event::Waiting(true) => self.say(words::waiting_for_server(), true),
                     _ => {}
                 }
                 self.follow();
@@ -7111,6 +7112,10 @@ impl App {
             ui.set_queue_clearable(offers.contains(&nori_core::menus::QueueAction::Clear));
             ui.set_queue_keepable(offers.contains(&nori_core::menus::QueueAction::AddToPlaylist));
             ui.set_queue_from(q.rows.from.clone().unwrap_or_default().into());
+            // The server dropped and the queue went on with the downloads.
+            if q.view.bridging && !self.queue.as_ref().is_some_and(|q| q.view.bridging) {
+                self.say(words::bridging(), false);
+            }
             self.queue = Some(q);
         }
         // The seek bar steps only while playing.
