@@ -393,6 +393,23 @@ mod tests {
         }
     }
 
+    /// A sync stopped after it kept the files it read but before it indexed them (the app quit, the power
+    /// went) is finished by the next, though no file changed since.
+    #[test]
+    fn a_sync_stopped_before_indexing_is_finished_by_the_next() {
+        let dir = TempDir::new("local-stopped");
+        library(&dir);
+        let c = opened(&dir, Arc::new(nori_local::Disk::folders()));
+        block(c.sync_library()).unwrap();
+        put(&dir, "New/01.flac", &flac(880.0, &["TITLE=Fresh", "ARTIST=Ed", "ALBUM=New"], None));
+        c.core.db.lock().execute_batch("CREATE TEMP TRIGGER stopped BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'stopped'); END;").unwrap();
+        assert!(block(c.sync_library()).is_err());
+        c.core.db.lock().execute_batch("DROP TRIGGER stopped").unwrap();
+        block(c.sync_library()).unwrap();
+        assert_eq!(c.core.index_size().unwrap().songs, 5);
+        song(&c, "Fresh");
+    }
+
     /// A folder that can't be read (a drive unplugged, a permission taken back) leaves the library as it
     /// was, seals and all; read again, it is the same library.
     #[test]

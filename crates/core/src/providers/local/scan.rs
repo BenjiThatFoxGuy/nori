@@ -211,6 +211,8 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
         }
     }
     db::kv_put(&tx, ROWS, &last.to_string())?;
+    // The index is behind the files until it is made again: a sync stopped before then makes it.
+    tx.execute("DELETE FROM kv WHERE server=sid() AND key=?1", [OTHERS])?;
     tx.commit()?;
     Ok(())
 }

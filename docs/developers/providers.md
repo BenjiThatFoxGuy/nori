@@ -527,7 +527,9 @@ plays stay until the files can be read again.
    song though files are kept: a repaired database leaves the index to fill again
    ([The app database](architecture.md#the-app-database)), and no file is read for it.
 
-Nothing changed, nothing is written. A local profile's rules have `rescans`, so the session syncs it each
+Nothing changed, nothing is written. A sync stopped between keeping the files it read and indexing them
+is finished by the next, though no file changed since: keeping them forgets what the pictures and
+playlists were, so the next sees a change. A local profile's rules have `rescans`, so the session syncs it each
 time the profile opens and each time the app comes back into sight. The web syncs it as its folder is
 handed over. Nothing watches the files. In a browser, the scan gives the worker's thread back every few
 files, so pages and playback go on.
