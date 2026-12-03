@@ -184,6 +184,16 @@ fn until_resting<P: Paint>(loader: &Loader<P>) {
     }
 }
 
+/// Waits until every worker whose idle time is up has seen it.
+fn until_timers_seen<P: Paint>(loader: &Loader<P>) {
+    let rig = &loader.inner.test;
+    let deadline = Instant::now() + STUCK;
+    let mut c = rig.clock.lock();
+    while c.deadlines.iter().any(|&d| d <= c.now) {
+        assert!(!rig.armed.wait_until(&mut c, deadline).timed_out(), "a worker never saw its idle time up");
+    }
+}
+
 const PHOTO: &str = "http://s/rest/getCoverArt.view?u=a&t=b&s=c&id=al-1&size=320";
 
 struct Server {
@@ -1008,6 +1018,24 @@ fn a_cover_fetched_as_its_last_worker_leaves_is_decoded() {
 }
 
 /// A worker waiting while one from before a rest still paints rests once that one has left.
+/// The workers rest `idle` after the last cover, not after the first of them waited: one waiting without
+/// the timer takes the cover, and the one on it, its time up, waits again.
+#[test]
+fn a_cover_asked_just_before_the_idle_time_keeps_the_workers() {
+    let alive = Arc::new(Count::default());
+    let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(None, 3) }, CoverNet::over(Server::new(200)), Threads::new(alive.clone(), Arc::default()));
+    three_at_once(&loader, &alive);
+    until_resting(&loader);
+    let generation = loader.inner.jobs.lock().generation;
+    pass(&loader, IDLE - Duration::from_millis(1));
+    loader.load("http://s/soon", 8, 8).unwrap();
+    until_resting(&loader);
+    pass(&loader, Duration::from_millis(2));
+    until_timers_seen(&loader);
+    assert_eq!(loader.inner.jobs.lock().generation, generation, "rested 1 ms after a cover");
+    assert_eq!(alive.get(), 3);
+}
+
 #[test]
 fn a_worker_left_alone_after_a_rest_rests() {
     let (alive, rests) = (Arc::new(Count::default()), Arc::new(AtomicUsize::new(0)));
