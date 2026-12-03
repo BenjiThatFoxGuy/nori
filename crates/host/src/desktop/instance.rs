@@ -6,6 +6,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Locked for the app's whole run; the system frees it when the process ends, however it ends.
@@ -13,10 +14,9 @@ const LOCK: &str = "desktop.lock";
 /// The holder's port, process id and token. Every launch locks it before it tries `LOCK`, and the holder
 /// keeps it locked until it is written, so a later launch never reads it half written.
 const PORT: &str = "desktop.port";
-/// How long a later launch waits for the running app to show its window; covers the app still starting.
+/// How long a later launch waits for the running app to show its window, covering the app still
+/// starting; the running app waits as long for a connection's ask line.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
-/// How long the running app waits for a connection's ask line.
-const ASK_WAIT: Duration = Duration::from_secs(1);
 
 /// What a launch found in its data directory.
 pub enum Claim {
@@ -34,6 +34,8 @@ pub enum Claim {
 pub struct Held {
     listener: TcpListener,
     token: String,
+    /// How long a connection has to send its ask line.
+    wait: Duration,
     _lock: File,
 }
 
@@ -46,6 +48,8 @@ pub fn claim(data: &Path) -> io::Result<Claim> {
     claim_waiting(data, ANSWER_WAIT)
 }
 
+/// As [`claim`], a launch waiting `wait` for its answer and, holding the directory, giving each later
+/// launch as long to ask.
 fn claim_waiting(data: &Path, wait: Duration) -> io::Result<Claim> {
     let mut port = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(data.join(PORT))?;
     port.lock()?;
@@ -57,7 +61,7 @@ fn claim_waiting(data: &Path, wait: Duration) -> io::Result<Claim> {
             port.set_len(0)?;
             write!(port, "{} {} {token}", listener.local_addr()?.port(), std::process::id())?;
             port.unlock()?;
-            Ok(Claim::Held(Held { listener, token, _lock: lock }))
+            Ok(Claim::Held(Held { listener, token, wait, _lock: lock }))
         }
         Err(TryLockError::WouldBlock) => {
             let mut said = String::new();
@@ -110,22 +114,27 @@ fn token() -> String {
 }
 
 impl Held {
-    /// Hands each later launch's ask to `show`, from a thread that waits in `accept`. The lock stays with
-    /// `self`.
+    /// Hands each later launch's ask to `show`, from a thread that waits in `accept`. Each connection
+    /// is read on a thread of its own, so one that stays silent holds up no other launch. The lock stays
+    /// with `self`.
     pub fn serve(&self, show: impl Fn(Ask) + Send + 'static) {
         let listener = match self.listener.try_clone() {
             Ok(l) => l,
             Err(e) => return nori_core::alog::info(&format!("desktop: later launches cannot reach this one: {e}")),
         };
-        let token = format!("show {}", self.token);
+        let token = Arc::new(format!("show {}", self.token));
+        let (show, wait) = (Arc::new(parking_lot::Mutex::new(show)), self.wait);
         crate::spawn("nori-instance", move || {
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        if asked(&stream, &token) {
-                            nori_core::alog::info("desktop: another launch asked to show the window");
-                            show(Ask(stream));
-                        }
+                        let (token, show) = (token.clone(), show.clone());
+                        crate::spawn("nori-instance-ask", move || {
+                            if asked(&stream, &token, wait) {
+                                nori_core::alog::info("desktop: another launch asked to show the window");
+                                (show.lock())(Ask(stream));
+                            }
+                        });
                     }
                     Err(e) => return nori_core::alog::info(&format!("desktop: later launches cannot reach this one: {e}")),
                 }
@@ -134,10 +143,10 @@ impl Held {
     }
 }
 
-/// Whether `stream` says `line`.
-fn asked(stream: &TcpStream, line: &str) -> bool {
+/// Whether `stream` says `line` within `wait`.
+fn asked(stream: &TcpStream, line: &str, wait: Duration) -> bool {
     let mut said = String::new();
-    let read = stream.set_read_timeout(Some(ASK_WAIT)).and_then(|()| BufReader::new(stream).take(line.len() as u64 + 1).read_line(&mut said));
+    let read = stream.set_read_timeout(Some(wait)).and_then(|()| BufReader::new(stream).take(line.len() as u64 + 1).read_line(&mut said));
     read.is_ok() && said.trim_end() == line
 }
 
@@ -152,10 +161,16 @@ impl Ask {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use std::sync::{Arc, Barrier};
+    use std::sync::Barrier;
+
+    /// A launch on `data` that waits for its answer, and as holder for each ask, as long as a busy
+    /// machine may take.
+    fn launch(data: &Path) -> io::Result<Claim> {
+        claim_waiting(data, nori_testdir::STUCK)
+    }
 
     fn held(data: &Path) -> Held {
-        match claim(data).unwrap() {
+        match launch(data).unwrap() {
             Claim::Held(h) => h,
             Claim::Shown | Claim::Ending | Claim::Unanswered => panic!("another app holds {}", data.display()),
         }
@@ -185,7 +200,7 @@ mod tests {
         let data = nori_testdir::TempDir::new("instance");
         let first = held(&data);
         let asks = answering(&first);
-        assert_eq!(outcome(claim(&data)), "shown");
+        assert_eq!(outcome(launch(&data)), "shown");
         assert_eq!(asks.try_iter().count(), 1);
     }
 
@@ -193,7 +208,7 @@ mod tests {
     fn another_directory_is_its_own() {
         let (a, b) = (nori_testdir::TempDir::new("instance"), nori_testdir::TempDir::new("instance"));
         let _first = held(&a);
-        assert_eq!(outcome(claim(&b)), "held");
+        assert_eq!(outcome(launch(&b)), "held");
     }
 
     #[test]
@@ -203,7 +218,7 @@ mod tests {
         let second = held(&data);
         let asks = answering(&second);
         // The ask reaches the new holder's port, not the old one's.
-        assert_eq!(outcome(claim(&data)), "shown");
+        assert_eq!(outcome(launch(&data)), "shown");
         assert_eq!(asks.try_iter().count(), 1);
     }
 
@@ -216,7 +231,7 @@ mod tests {
                 let (data, start) = (data.clone(), start.clone());
                 std::thread::spawn(move || {
                     start.wait();
-                    let claim = claim(&data).unwrap();
+                    let claim = launch(&data).unwrap();
                     if let Claim::Held(h) = &claim {
                         drop(answering(h));
                     }
@@ -248,16 +263,39 @@ mod tests {
             let _ = tx.send(());
             drop(ask);
         });
-        assert_eq!(outcome(claim(&data)), "ending");
+        assert_eq!(outcome(launch(&data)), "ending");
         assert_eq!(dropped.try_iter().count(), 1);
     }
 
     #[test]
     fn a_holder_whose_port_is_closed_is_ending() {
         let data = nori_testdir::TempDir::new("instance");
-        let Held { listener, token: _, _lock } = held(&data);
+        let Held { listener, _lock, .. } = held(&data);
         drop(listener);
-        assert_eq!(outcome(claim(&data)), "ending");
+        assert_eq!(outcome(launch(&data)), "ending");
+    }
+
+    /// A launch that is slow to send its ask after connecting is still answered, not told the app is
+    /// ending.
+    #[test]
+    fn a_launch_slow_to_ask_is_answered() {
+        let data = nori_testdir::TempDir::new("instance");
+        let first = held(&data);
+        let asks = answering(&first);
+        let said = std::fs::read_to_string(data.join(PORT)).unwrap();
+        let mut parts = said.split(' ');
+        let port = parts.next().unwrap().parse::<u16>().unwrap();
+        let token = parts.nth(1).unwrap();
+        let mut launch = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        // The holder waits for the ask as long as a launch waits for its answer: nothing ends the
+        // connection meanwhile.
+        launch.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let kind = launch.read(&mut [0]).map_err(|e| e.kind());
+        assert!(matches!(kind, Err(io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)), "hung up on before it asked: {kind:?}");
+        launch.write_all(format!("show {token}\n").as_bytes()).unwrap();
+        launch.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+        assert_eq!(launch.read(&mut [0]).unwrap(), 1, "answered");
+        assert_eq!(asks.try_iter().count(), 1);
     }
 
     #[test]
@@ -268,8 +306,21 @@ mod tests {
         let port = std::fs::read_to_string(data.join(PORT)).unwrap().split(' ').next().unwrap().parse::<u16>().unwrap();
         let mut stranger = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         stranger.write_all(b"show 0000000000000000\n").unwrap();
-        assert_eq!(outcome(claim(&data)), "shown");
+        assert_eq!(outcome(launch(&data)), "shown");
         assert_eq!(asks.try_iter().count(), 1);
+        stranger.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
         assert_eq!(stranger.read(&mut [0]).unwrap(), 0, "the stranger is hung up on");
+    }
+
+    /// A connection that never asks holds up no later launch.
+    #[test]
+    fn a_silent_connection_holds_up_no_launch() {
+        let data = nori_testdir::TempDir::new("instance");
+        let first = held(&data);
+        let asks = answering(&first);
+        let port = std::fs::read_to_string(data.join(PORT)).unwrap().split(' ').next().unwrap().parse::<u16>().unwrap();
+        let _silent = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        assert_eq!(outcome(launch(&data)), "shown");
+        assert_eq!(asks.try_iter().count(), 1);
     }
 }
