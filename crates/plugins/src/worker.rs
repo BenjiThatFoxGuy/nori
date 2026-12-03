@@ -111,6 +111,8 @@ impl Worker {
                     let plugin = Plugin::instantiate(&mut store, component, linker)?;
                     if manifest.extends("lifecycle") {
                         plugin.nori_plugin_lifecycle().call_start(&mut store)?;
+                        // What it started and never took is no first call's.
+                        store.data_mut().started.call_ended();
                     }
                     Ok(Running { store, plugin })
                 };

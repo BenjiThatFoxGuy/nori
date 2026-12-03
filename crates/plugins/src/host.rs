@@ -496,17 +496,24 @@ impl parts::Host for Host {
 mod tests {
     use super::*;
 
+    /// A call with a caller who may leave, and one with none (a post, a hook) that left a request on its way.
     #[test]
     fn a_call_that_ended_leaves_nothing_for_the_next() {
-        let mut started = Started::default();
-        let caller = Arc::new(Caller::default());
-        started.answering(Some(caller.clone()));
-        let late = started.sent.clone();
-        started.call_ended();
-        started.answering(None);
-        caller.leave();
-        let _ = late.send(Some((0, Err(caller_gone()))));
-        assert!(started.came.try_recv().is_err(), "its caller leaving, or a late answer, is kept for no one");
+        for with_caller in [true, false] {
+            let mut started = Started::default();
+            let caller = Arc::new(Caller::default());
+            if with_caller {
+                started.answering(Some(caller.clone()));
+            } else {
+                started.answers.insert(0, None);
+            }
+            let late = started.sent.clone();
+            started.call_ended();
+            started.answering(None);
+            caller.leave();
+            let _ = late.send(Some((0, Err(caller_gone()))));
+            assert!(started.came.try_recv().is_err(), "its caller leaving, or a late answer, is kept for no one (with a caller: {with_caller})");
+        }
     }
 
     /// Counts what it is asked to send.

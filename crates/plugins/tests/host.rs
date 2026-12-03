@@ -322,6 +322,24 @@ fn a_request_never_taken_frees_its_place_when_its_call_ends() {
     assert_eq!(said("together"), ["200 one|200 two"]);
 }
 
+/// Requests a plugin's start left on their way free their places before its first call.
+#[test]
+fn requests_left_unclaimed_by_a_start_are_no_first_calls() {
+    let dir = nori_testdir::TempDir::new("plugins-start-unclaimed");
+    let session = Arc::new(Session::default());
+    let plugins = Plugins::open(dir.path().to_path_buf(), session.clone());
+    plugins.set_transport(Some(session.web.clone()));
+    plugins.install(&fixture("")).unwrap();
+    plugins.set(ID.into(), "start-unclaimed".into(), Value::Switch(true));
+    let w = plugins.worker(ID).unwrap();
+    // A failed call: the next one makes a fresh instance, whose start leaves every place taken.
+    assert_eq!(nori_tasks::block_on(w.call(|_, _| -> wasmtime::Result<()> { Err(wasmtime::Error::msg("failed")) })), None);
+    plugins.act(ID.into(), "together".into());
+    assert_eq!(nori_tasks::block_on(w.call(|_, _| Ok(1))), Some(1));
+    let said = session.notices.lock().unwrap().iter().find(|(w, _)| w == "together").map(|(_, a)| a.clone());
+    assert_eq!(said, Some(vec!["200 one|200 two".to_string()]));
+}
+
 /// A plugin's request goes with its own method, headers and bytes, and its answer's headers come back.
 #[test]
 fn a_request_keeps_its_method_body_and_answers_headers() {
