@@ -1041,9 +1041,9 @@ impl Nori {
         Ok(Value::from(nori_core::pages::TextIndex::new(rows).view(filter).rows).to_string())
     }
 
-    /// Home's rows that a browser draws, in the order kept (`browse::home_rows_shown`, `home_shelves`):
-    /// `[{ row, kind: "albums", sort, size } | { row, kind: "playlists", take } | { row, kind: "pinned" }]`,
-    /// `row` the `HomeRow`'s name. The songs shelf reads the offline index, which a browser does not keep.
+    /// Home's rows, in the order kept (`browse::home_rows_shown`, `home_shelves`): `[{ row, kind: "albums",
+    /// sort, size } | { row, kind: "playlists", take } | { row, kind: "pinned" } | { row, kind: "songs" }]`,
+    /// `row` the `HomeRow`'s name; a row of songs is read with `home_row_page`.
     pub fn home_rows(&self) -> String {
         use nori_core::browse::{home_rows_shown, home_shelves, HomeShelf};
         let prefs = self.app.settings.current().unwrap_or_default();
@@ -1052,11 +1052,11 @@ impl Nori {
         let out: Vec<Value> = rows
             .iter()
             .zip(shelves)
-            .filter_map(|(row, shelf)| match shelf {
-                HomeShelf::Albums { sort, size, .. } => Some(json!({ "row": format!("{row:?}"), "kind": "albums", "sort": sort.name(), "size": size })),
-                HomeShelf::Playlists { take } => Some(json!({ "row": format!("{row:?}"), "kind": "playlists", "take": take })),
-                HomeShelf::Pinned => Some(json!({ "row": format!("{row:?}"), "kind": "pinned" })),
-                HomeShelf::Songs { .. } => None,
+            .map(|(row, shelf)| match shelf {
+                HomeShelf::Albums { sort, size, .. } => json!({ "row": format!("{row:?}"), "kind": "albums", "sort": sort.name(), "size": size }),
+                HomeShelf::Playlists { take } => json!({ "row": format!("{row:?}"), "kind": "playlists", "take": take }),
+                HomeShelf::Pinned => json!({ "row": format!("{row:?}"), "kind": "pinned" }),
+                HomeShelf::Songs { .. } => json!({ "row": format!("{row:?}"), "kind": "songs" }),
             })
             .collect();
         Value::from(out).to_string()

@@ -866,6 +866,20 @@ if (!only || only.includes("row")) {
   expect(shelf.length > 0 && full.slice(0, shelf.length).join() === shelf.join(), "a row in full opens on its shelf's albums, in order");
 }
 
+if (!only || only.includes("topsongs")) {
+  // Home's "Most played songs", as the desktop's: the offline index's songs in columns of rows, a click
+  // playing the row from it; its title opens the row whole, as a list.
+  await hash("#/home", "home");
+  const shelf = await page.waitForSelector("[data-row=TopSongs] .column li", { timeout: 30000 }).then(() => true, () => false);
+  const shown = await page.$$eval("[data-row=TopSongs] .column li .title", (t) => t.map((x) => x.textContent));
+  await hash("#/row/TopSongs", "row");
+  await page.waitForSelector("#main .songs li", { timeout: 30000 }).catch(() => {});
+  const full = await page.$$eval("#main .songs li .title", (t) => t.map((x) => x.textContent));
+  report.topsongs = { shown: shown.length, full: full.length };
+  expect(shelf && shown.length > 0, "Home shows the most played songs");
+  expect(full.length >= shown.length && full.slice(0, shown.length).join() === shown.join(), "the most played songs in full open on the shelf's songs, in order");
+}
+
 if (!only || only.includes("back")) {
   // Back takes one step: out of Now Playing to the page under it, then to the page before.
   await hash("#/albums/alphabeticalByName", "albums");
