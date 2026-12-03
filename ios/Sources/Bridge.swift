@@ -528,6 +528,7 @@ final class Core {
 
     func opened() {
         unopened = nil
+        CoverCache.profileOpened()
         rules = (takenJSON(nori_ios_rules()) as? [String: Any]).map(Rules.init) ?? Rules()
         refresh()
         readJam()

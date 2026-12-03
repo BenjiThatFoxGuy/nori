@@ -1089,9 +1089,10 @@ final class NowPlaying: NSObject {
             // memory comes during the request, and goes into `info` below.
             let px = PlayerCard.coverPx
             var asking = true
+            let asked = CoverCache.opened
             _ = Core.shared.cover(id, px: px) { [weak self] image, standIn in
                 guard let image else { return }
-                if !standIn { CoverCache.put(image, id, px) }
+                if !standIn { CoverCache.put(image, id, px, asked: asked) }
                 guard let self, case .asked(id, let shown) = self.art else { return }
                 let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 if standIn {
