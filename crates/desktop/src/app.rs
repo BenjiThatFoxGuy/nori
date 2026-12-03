@@ -3771,8 +3771,8 @@ impl App {
         .cloned()
     }
 
-    /// Song `id`, drawn at row `i` of `list`, and its index there now ([`place_of`]). The preview's and the
-    /// song cards' (4, 5) are found by their row.
+    /// Song `id`, drawn at row `i` of `list`, and its index there now ([`nori_core::menus::held_at`]). The
+    /// preview's and the song cards' (4, 5) are found by their row.
     fn list_song_of(&self, list: i32, i: usize, id: &str) -> Option<(usize, Song)> {
         let songs: &[Song] = match list {
             0 => &self.page_songs,
@@ -3781,7 +3781,7 @@ impl App {
             4 | 5 => return self.list_song(list, i).map(|one| (i, one)),
             _ => &self.search_songs,
         };
-        let at = place_of(songs, i, id)?;
+        let at = nori_core::menus::held_at(songs, i, |s| s.id == id)?;
         Some((at, songs[at].clone()))
     }
 
@@ -7207,15 +7207,6 @@ impl App {
     }
 }
 
-/// Where song `id`, drawn at row `i` of `songs`, is now: still there, else where the list moved it since;
-/// none once it left. A menu acts on the song it was opened on, whatever the list did meanwhile.
-fn place_of(songs: &[Song], i: usize, id: &str) -> Option<usize> {
-    if songs.get(i).is_some_and(|s| s.id == id) {
-        return Some(i);
-    }
-    songs.iter().position(|s| s.id == id)
-}
-
 /// The Downloads page's line and failed songs, as the downloads stand.
 fn download_sections_shown(ui: &AppWindow, s: &nori_core::transfers::DownloadSections, failures: Vec<Option<nori_core::transfers::DownloadFailure>>) {
     ui.set_downloads_line(words::download_queue(s.active.len() + s.queued.len(), s.failed.len()).into());
@@ -7671,23 +7662,6 @@ mod search_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    /// A song's menu acts on the song it was opened on: the Downloads page, read again as a download ends,
-    /// moved it, or took it away.
-    #[test]
-    fn a_menu_finds_its_song_where_the_list_moved_it() {
-        let list = |ids: &[&str]| ids.iter().map(|id| Song { id: (*id).into(), ..Default::default() }).collect::<Vec<_>>();
-        // (the list now, the row the menu was opened on, its song, where it is now)
-        let cases = [
-            (list(&["a", "b", "c"]), 1, "b", Some(1)),
-            (list(&["new", "a", "b", "c"]), 1, "b", Some(2)),
-            (list(&["a", "c"]), 1, "b", None),
-            (list(&["b", "x", "b"]), 2, "b", Some(2)),
-        ];
-        for (songs, row, id, now) in cases {
-            assert_eq!(place_of(&songs, row, id), now, "{id} drawn at {row}");
-        }
-    }
 
     /// The test plugin's song action is on the songs' menus alone, and its page's rows on the devices panel.
     #[test]
