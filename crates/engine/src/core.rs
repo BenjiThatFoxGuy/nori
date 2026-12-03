@@ -410,7 +410,10 @@ impl Resolving {
             let reader = Box::new(std::io::Cursor::new(head).chain(reader));
             return Ok(crate::source::Body { reader, ..body });
         }
-        let playlist = hls::read_playlist(&head, reader, served).map_err(|e| OpenError::Refused(format!("Could not play the HLS playlist: {e}")))?;
+        // A read cut short is the network's, tried again; a playlist that can't be played is refused.
+        let mut text = head;
+        reader.take(hls::MOST).read_to_end(&mut text).map_err(|e| OpenError::Failed(e.to_string()))?;
+        let playlist = hls::Playlist::parse(&String::from_utf8_lossy(&text), served).map_err(|e| OpenError::Refused(format!("Could not play the HLS playlist: {e}")))?;
         if !named {
             // Its text went into the client's cache as the song's; the song is its segments.
             self.bytes.forget(address);
