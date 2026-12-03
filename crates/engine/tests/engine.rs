@@ -393,15 +393,16 @@ impl common::Device for Card {
             return false;
         }
         self.started = true;
+        // A device holding music plays on from it, whatever the ring holds; it counts its own underruns.
+        if self.deep > 0 {
+            return self.held_tick();
+        }
         // Short of a block: count an underrun rather than record silence.
         if feed.available() < BLOCK && !feed.ending() {
             self.underruns.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         let ch = feed.format().channels;
-        if self.deep > 0 {
-            return self.held_tick();
-        }
         let waits = feed.engine_waits();
         if self.float {
             self.floats.resize(BLOCK * ch, 0.0);
@@ -3313,6 +3314,29 @@ fn songs_queued_near_end() {
     assert_eq!(order, vec!["a", "c", "b"], "{:?}", app.log());
     assert!(!made_again(&app), "{:?}", app.log());
     assert!(app.log().iter().any(|l| l.contains("holding the ending")), "{:?}", app.log());
+}
+
+/// An ending made again while a device holds seconds of it (a phone's AudioTrack holds 10 s): the music
+/// goes on into the new ending and the device never runs dry.
+#[test]
+fn an_ending_made_again_on_a_deep_output_never_runs_dry() {
+    for hold_ms in [2_000, 10_000] {
+        let (a, b) = (music(60.0, 80), music(30.0, 81));
+        let app = Measuring::new(TransitionPrefs { auto_mix: true, auto_mix_max_s: 8, ..prefs_off() });
+        let files = [("a", &a), ("b", &b)].iter().map(|(id, s)| (id.to_string(), wav(s), (s.len() / 2) as i64 * 1000 / RATE as i64)).collect();
+        let rig = Rig::build(files, app.clone(), Settings { auto_mix: true, ..Settings::default() }, Extra { pace: Some(5.0), hold_ms: Some(hold_ms), ..Extra::default() });
+        rig.queue.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(0, 0);
+        assert!(rig.wait_for(30, |r| r.engine.status().position_ms >= 48_000), "{hold_ms}: {:?}", rig.engine.status());
+        let _ = rig.queue.lock().add(vec![ItemKey::own("b")], nori_player::playlist::Hand::Next);
+        rig.engine.queue_changed();
+        assert!(rig.wait_for(120, Rig::ended), "{hold_ms}: {:?} {:?}", rig.events.lock(), app.log());
+        assert!(made_again(&app), "{hold_ms}: the ending held was made for nothing after a: {:?}", app.log());
+        let order: Vec<String> = rig.events.lock().iter().filter_map(|e| if let Event::Song { id, .. } = e { Some(id.id.clone()) } else { None }).collect();
+        assert_eq!(order, ["a", "b"], "{hold_ms}");
+        assert_eq!(rig.waits(), 0, "{hold_ms} ms held: never runs dry");
+    }
 }
 
 #[test]
