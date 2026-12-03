@@ -605,12 +605,17 @@ impl Settings {
 
     /// Restores a backup's settings ([`Settings::backed_up`]), read as stored ones are (defaults for what
     /// it lacks, older forms moved on), the profiles here kept beside the backup's
-    /// (`settings::servers_restored`). `server`: the profile in use changed.
+    /// (`settings::servers_restored`), its pins naming them so. `server`: the profile in use changed.
     pub fn restore(&self, backed: &serde_json::Map<String, Value>) -> SettingChange {
         let restored = backed_prefs(backed);
         let here = self.prefs(StoredPrefs::clone);
+        let pinned_playlists = restored
+            .pinned_playlists
+            .iter()
+            .map(|pin| nori_model::ItemKey { source: pin.source.as_deref().map(|s| crate::settings::restored_profile(&here.servers, &restored.servers, s)), id: pin.id.clone() })
+            .collect();
         let list = crate::settings::servers_restored(ServerList { servers: here.servers, active_server_id: here.active_server_id.clone() }, ServerList { servers: restored.servers.clone(), active_server_id: restored.active_server_id.clone() });
-        let prefs = StoredPrefs { servers: list.servers, active_server_id: list.active_server_id, ..restored };
+        let prefs = StoredPrefs { servers: list.servers, active_server_id: list.active_server_id, pinned_playlists, ..restored };
         let server = prefs.active_server_id != here.active_server_id;
         let effect = self.put(prefs.clone());
         SettingChange { prefs, server, effect }
