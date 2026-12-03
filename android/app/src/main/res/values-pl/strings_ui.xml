@@ -801,7 +801,7 @@
     <string name="band_high_pass">Górnoprzepustowy</string>
     <string name="band_band_pass">Pasmowoprzepustowy</string>
     <string name="band_notch">Zaporowy</string>
-    <string name="band_all_pass">Wszystkie spełniają warunki</string>
+    <string name="band_all_pass">Wszechprzepustowy</string>
     <string name="band_low_shelf_slope">Półkowy dolny (nachylenie)</string>
     <string name="band_high_shelf_slope">Półkowy górny (nachylenie)</string>
     <string name="channel_both">Oba</string>
