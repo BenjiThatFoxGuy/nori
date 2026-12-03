@@ -2290,23 +2290,19 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.told.edited = self.taken;
         let old = std::mem::replace(&mut self.seqs, self.p.queue.read(|q| q.seqs().to_vec()));
         if let Some((i, _)) = self.told.heard.as_mut() {
-            if let Some(k) = old.get(*i).and_then(|s| self.seqs.iter().position(|n| n == s)) {
-                *i = k;
-            }
+            *i = crate::offload::follow(&old, &self.seqs, *i);
         }
         self.h.probe = None;
         let Worker { p, off, seqs, .. } = self;
         let Some(off) = off.as_mut().filter(|o| o.active()) else { return };
-        let heard = off.heard().map(|(i, ms, _)| (old.get(i).copied(), i, ms));
+        let heard = off.heard().and_then(|(i, ms, _)| Some((old.get(i)?, ms)));
         if !off.queue_changed(&old, seqs, &mut p.tracks, &p.queue) {
             return;
         }
-        // The song heard goes on where it is; taken out, the one now in its place plays from its start.
-        let n = seqs.len();
-        match heard.map(|(seq, i, ms)| (seq.and_then(|s| seqs.iter().position(|&n| n == s)), i, ms)) {
-            Some((Some(k), _, ms)) => self.jump(k, ms),
-            Some((None, i, _)) if n > 0 => self.jump(i.min(n - 1), 0),
-            _ => {}
+        // What follows the song heard changed: the track starts again where the ear is. The song heard
+        // taken out plays on until the client's jump, as on the CPU.
+        if let Some((k, ms)) = heard.and_then(|(seq, ms)| Some((seqs.iter().position(|n| n == seq)?, ms))) {
+            self.jump(k, ms);
         }
     }
 
