@@ -73,7 +73,9 @@ work, in this order:
 
 Stopped after any step of 5, the plugin is there with its data when the plugins next open, the old
 version or the new: `package::recover`, under the same lock, puts a folder set aside back or moves its
-data into the new one, and removes a staged folder.
+data into the new one, and removes a staged folder. Data only ever moves: an entry of `store/`,
+`cache/` or `assets/` the new version already has stays in the folder set aside, and nothing else
+removes it.
 
 A package from a repo is fetched first, and `nori_plugin_index::package::checked` compares its sha256
 and verifies its signature before step 1. The install sheet runs steps 1 and 2 only.

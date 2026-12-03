@@ -182,17 +182,42 @@ impl Drop for Staged {
 }
 
 /// Puts what `holder` keeps of a plugin in `folder`: the whole of it when the folder is missing, else
-/// its store, cache and assets the folder lacks; then removes it.
+/// each entry of its store, cache and assets the folder lacks; then removes it, unless it still holds
+/// some of them (the folder's own entries of the same names), which it keeps for the next [`recover`].
 fn put_back(holder: &Path, folder: &Path) -> std::io::Result<()> {
     if !folder.exists() {
         return fs::rename(holder, folder);
     }
     for kept in KEPT {
-        if holder.join(kept).exists() && !folder.join(kept).exists() {
-            fs::rename(holder.join(kept), folder.join(kept))?;
+        merge(&holder.join(kept), &folder.join(kept))?;
+    }
+    match KEPT.iter().any(|k| holder.join(k).exists()) {
+        true => Ok(()),
+        false => fs::remove_dir_all(holder),
+    }
+}
+
+/// Moves each entry of directory `from` that `to` lacks into it, and `from` goes once it is empty.
+fn merge(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.exists() {
+        return Ok(());
+    }
+    if !to.exists() {
+        return fs::rename(from, to);
+    }
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let into = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            merge(&entry.path(), &into)?;
+        } else if !into.exists() {
+            fs::rename(entry.path(), into)?;
         }
     }
-    fs::remove_dir_all(holder)
+    match fs::remove_dir(from) {
+        Err(e) if e.kind() != std::io::ErrorKind::DirectoryNotEmpty => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Finishes or undoes what installs that stopped (nori stopped during one) left under `root`, waiting
@@ -247,8 +272,9 @@ mod tests {
         assert_eq!(fs::read(folder.join("store/kept")).unwrap(), b"value", "with its data");
     }
 
+    /// The folders under `root`.
     fn left(root: &Path) -> Vec<String> {
-        let mut left: Vec<String> = fs::read_dir(root).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut left: Vec<String> = fs::read_dir(root).unwrap().map(|e| e.unwrap()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         left
     }
@@ -263,7 +289,11 @@ mod tests {
         install(&fixture(""), root.path(), |_| Ok(())).unwrap();
         assert_eq!(second.join().unwrap(), Ok(()));
         kept(&folder);
-        assert_eq!(left(root.path()), [format!(".{FIXTURE}.store.lock"), ".install.lock".to_string(), FIXTURE.to_string()], "nothing staged is left");
+        assert_eq!(left(root.path()), [FIXTURE], "nothing staged is left");
+    }
+
+    fn open(root: &Path) -> std::sync::Arc<crate::Plugins> {
+        crate::open(root.to_path_buf(), nori_settings::settings_store::Settings::new(), std::sync::Arc::new(crate::testing::Quiet))
     }
 
     #[test]
@@ -278,22 +308,44 @@ mod tests {
             // nori stops here: its lock goes with it, and nothing else runs.
             drop(staged.installing.take());
             std::mem::forget(staged);
-            recover(root.path());
+            drop(open(root.path()));
             kept(&folder);
-            assert_eq!(left(root.path()), [format!(".{FIXTURE}.store.lock"), ".install.lock".to_string(), FIXTURE.to_string()], "stopped after {:?}", STEPS[..stop].last());
+            assert_eq!(left(root.path()), [FIXTURE], "stopped after {:?}", STEPS[..stop].last());
         }
     }
 
     #[test]
-    fn plugins_opened_beside_an_install_under_way_wait_for_it() {
-        let root = nori_testdir::TempDir::new("plugins-open-beside");
-        let folder = installed(root.path());
-        // The desktop installs while the terminal opens the same folder.
-        let staged = stage(&fixture(""), root.path(), |_| Ok(())).unwrap();
-        let other = root.path().to_path_buf();
-        let opening = std::thread::spawn(move || drop(crate::open(other, nori_settings::settings_store::Settings::new(), std::sync::Arc::new(crate::testing::Quiet))));
-        staged.promote().unwrap();
-        opening.join().unwrap();
-        kept(&folder);
+    fn plugins_opened_at_any_step_of_an_install_wait_for_it() {
+        for at in 0..=STEPS.len() {
+            let root = nori_testdir::TempDir::new("plugins-open-beside");
+            let folder = installed(root.path());
+            // The desktop installs while the terminal opens the same folder.
+            let staged = stage(&fixture(""), root.path(), |_| Ok(())).unwrap();
+            for step in &STEPS[..at] {
+                staged.take(*step).unwrap();
+            }
+            let other = root.path().to_path_buf();
+            let opening = std::thread::spawn(move || drop(open(&other)));
+            for step in &STEPS[at..] {
+                staged.take(*step).unwrap();
+            }
+            drop(staged);
+            opening.join().unwrap();
+            kept(&folder);
+            assert_eq!(left(root.path()), [FIXTURE], "opened after {:?}", STEPS[..at].last());
+        }
+    }
+
+    #[test]
+    fn data_the_new_version_already_has_keeps_the_old_versions_too() {
+        let root = nori_testdir::TempDir::new("plugins-put-back");
+        let (holder, folder) = (root.path().join(".p.old"), root.path().join("p"));
+        for (dir, name) in [(&holder, "old-only"), (&holder, "both"), (&folder, "both")] {
+            fs::create_dir_all(dir.join("store")).unwrap();
+            fs::write(dir.join("store").join(name), name).unwrap();
+        }
+        put_back(&holder, &folder).unwrap();
+        assert_eq!(fs::read(folder.join("store/old-only")).unwrap(), b"old-only", "moved in");
+        assert!(holder.join("store/both").exists(), "what the folder has too is kept where it was");
     }
 }
