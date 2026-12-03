@@ -1442,6 +1442,18 @@ mod tests {
         assert!(block(g.bridge_network_changed()).is_some(), "a is back");
     }
 
+    /// Autofill by artist in a group plays the artist's top songs from the seed's member.
+    #[test]
+    fn artist_autofill_asks_the_seeds_member_for_top_songs() {
+        let (_dir, g, a, _b) = saved_group();
+        let seed = crate::Song { id: "s".into(), title: "S".into(), artist: "Ann".into(), artist_id: Some("ar".into()), source: Some("a".into()), ..Default::default() };
+        g.core.session.register(vec![seed.clone()]);
+        g.core.session.set(vec![crate::Keyed::key(&seed)], Some(0), false, None);
+        a.answer(r#"{"subsonic-response":{"status":"ok","topSongs":{"song":[{"id":"t1","title":"T1","artist":"Ann","isDir":false}]}}}"#);
+        let got = block(g.autofill_as(Some(crate::settings::AutoFillKind::Songs), crate::settings::AutoFillBasis::Artist, false));
+        assert_eq!(ids(&got.songs), [("t1", Some("a"))], "asked: {:?}", a.asked());
+    }
+
     /// A queue saved with a member's songs restores without them once that member is removed: the place
     /// goes to the next song kept in play order, from its start; the order and the marks follow.
     #[test]
