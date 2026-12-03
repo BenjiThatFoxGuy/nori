@@ -1344,6 +1344,15 @@ fn offload_opus_in_ogg_pages() {
     rig.engine.stop();
 }
 
+/// An MP4's track length in frames, priming and padding included: its `mdhd` duration.
+fn track_frames(m4a: &[u8]) -> u64 {
+    let at = m4a.windows(4).position(|w| w == b"mdhd").expect("an mdhd box") + 4;
+    match m4a[at] {
+        0 => u32::from_be_bytes(m4a[at + 16..at + 20].try_into().unwrap()) as u64,
+        _ => u64::from_be_bytes(m4a[at + 24..at + 32].try_into().unwrap()),
+    }
+}
+
 #[test]
 fn offload_mp4_edit_list() {
     let Some(d) = encoder() else { return };
@@ -1357,9 +1366,9 @@ fn offload_mp4_edit_list() {
     let calls = fake.calls();
     assert!(matches!(calls[0], Call::Open(Coded { coding: Coding::Aac, rate: 44_100, channels: 2 })), "{calls:?}");
     let Some(Call::DelayPadding(delay, padding)) = calls.iter().find(|c| matches!(c, Call::DelayPadding(..))) else { panic!("{calls:?}") };
-    // ffmpeg primes 1024 frames (the edit start) and trims the last block in the sample table: no
-    // padding, as media3 reads it.
-    assert_eq!((*delay, *padding), (1024, 0));
+    // ffmpeg primes 1024 frames (the edit's start); the padding is what the track holds past the edit's
+    // end, as media3 reads it: none where ffmpeg trims the last block, the rest of that block where not.
+    assert_eq!((*delay, *padding), (1024, (track_frames(&a) - 1024 - 3 * 44_100) as u32));
     assert_eq!(fake.written(), 3 * 44_100, "the frames heard");
     rig.engine.stop();
 }
