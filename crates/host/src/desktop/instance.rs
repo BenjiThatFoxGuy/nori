@@ -36,7 +36,17 @@ pub struct Held {
     token: String,
     /// How long a connection has to send its ask line.
     wait: Duration,
-    _lock: File,
+    _lock: DirectoryLock,
+}
+
+/// `LOCK`, locked. Dropped, it unlocks, which frees the directory at once: a process spawned meanwhile
+/// holds a copy of the descriptor until its exec closes it, and a lock otherwise lasts while any copy is open.
+struct DirectoryLock(File);
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// A later launch's ask to show the window. It waits for `answer`; dropped unanswered, as an app that is
@@ -61,7 +71,7 @@ fn claim_waiting(data: &Path, wait: Duration) -> io::Result<Claim> {
             port.set_len(0)?;
             write!(port, "{} {} {token}", listener.local_addr()?.port(), std::process::id())?;
             port.unlock()?;
-            Ok(Claim::Held(Held { listener, token, wait, _lock: lock }))
+            Ok(Claim::Held(Held { listener, token, wait, _lock: DirectoryLock(lock) }))
         }
         Err(TryLockError::WouldBlock) => {
             let mut said = String::new();
@@ -172,7 +182,7 @@ mod tests {
     fn held(data: &Path) -> Held {
         match launch(data).unwrap() {
             Claim::Held(h) => h,
-            Claim::Shown | Claim::Ending | Claim::Unanswered => panic!("another app holds {}", data.display()),
+            other => panic!("another app holds {}: {}", data.display(), outcome(Ok(other))),
         }
     }
 
@@ -214,7 +224,11 @@ mod tests {
     #[test]
     fn the_holder_gone_frees_the_directory() {
         let data = nori_testdir::TempDir::new("instance");
-        drop(held(&data));
+        let first = held(&data);
+        // A process spawned meanwhile holds a copy of the lock's descriptor until its exec closes it.
+        #[cfg(unix)]
+        let _spawned = first._lock.0.try_clone().unwrap();
+        drop(first);
         let second = held(&data);
         let asks = answering(&second);
         // The ask reaches the new holder's port, not the old one's.
