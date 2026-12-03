@@ -2473,8 +2473,14 @@ impl App {
             // Another device playing shows its own volume.
             Msg::Volume(v) if self.devices.active.is_none() => self.volume = v,
             Msg::Volume(_) => self.dirty = false,
-            // The seals are read again as the page is drawn.
-            Msg::Starred => {}
+            // The seals are read again as the page is drawn; Favorites lists what is liked now, read again in
+            // place (the list and the cursor stay while it comes), or once it is shown again.
+            Msg::Starred if self.view == View::Favorites && self.library.favorites.ready().is_some() => self.cmds.push(Cmd::Load(Req::Favorites)),
+            Msg::Starred => {
+                if !matches!(self.library.favorites, Load::Loading) {
+                    self.library.favorites = Load::Idle;
+                }
+            }
             Msg::AnalysisOffer(offer) => {
                 let (title, lines) = crate::text::analysis_offer(&offer);
                 self.overlay = Some(Overlay::Confirm { link: None, title, lines, yes: crate::text::ANALYZE.into(), cmd: Box::new(Cmd::AnalyseDownloads) });

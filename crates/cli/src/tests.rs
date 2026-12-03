@@ -4930,3 +4930,31 @@ fn the_player_says_when_it_waits_or_plays_downloads() {
     a.queue_now(queue(true));
     assert!(a.note.is_none(), "said once, as it starts");
 }
+
+/// Unfavoriting a song in Favorites, here or on another device, takes it off the list: read again in place,
+/// the list and the cursor staying while it comes. Away from Favorites, the list is read again when shown.
+#[test]
+fn an_unfavorited_song_leaves_favorites() {
+    use nori_core::client::Starrable;
+    let mut a = app();
+    let listed = |ids: &[&str]| ids.iter().map(|id| Song { starred: true, ..song(id, &format!("Song {id}"), 100) }).collect::<Vec<_>>();
+    a.go(View::Favorites);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Favorites)));
+    a.handle(Msg::Data(Req::Favorites, Ok(Data::Favorites(listed(&["1", "2", "3"])))));
+    a.library.favorites_sel.at = 1;
+    a.cmds.clear();
+    star(&mut a, Starrable::Song, ItemKey::own("2"), false);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Favorites)), "read again");
+    assert_eq!(a.library.favorites.ready().map(Vec::len), Some(3), "the list stays while it comes");
+    a.handle(Msg::Data(Req::Favorites, Ok(Data::Favorites(listed(&["1", "3"])))));
+    let s = draw(&mut a, 160, 30);
+    assert!(s.contains("Song 3") && !s.contains("Song 2"), "{s}");
+    assert_eq!(a.library.favorites_sel.at, 1, "the cursor stays");
+
+    a.go(View::Home);
+    a.cmds.clear();
+    star(&mut a, Starrable::Song, ItemKey::own("3"), false);
+    assert!(!a.cmds.contains(&Cmd::Load(Req::Favorites)), "not shown: not read");
+    a.go(View::Favorites);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Favorites)), "read again when shown");
+}
