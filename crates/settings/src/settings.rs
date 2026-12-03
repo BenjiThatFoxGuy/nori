@@ -2591,6 +2591,30 @@ pub fn server_url_schemes(url: String) -> Vec<String> {
     if url.is_empty() || url.contains("://") { Vec::new() } else { vec!["https://".into(), "http://".into()] }
 }
 
+/// A kind as a client keeps it while its screen is made anew: its stored name.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn server_kind_kept(kind: ServerKind) -> String {
+    kind.id().to_string()
+}
+
+/// The kind [`server_kind_kept`] kept; None for one nori no longer has.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn server_kind_restored(kept: String) -> Option<ServerKind> {
+    ServerKind::from_id(&kept)
+}
+
+/// The add/edit form's profile as text a client keeps while its screen is made anew (Android's saved state).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn server_form_kept(profile: SavedServer) -> String {
+    server_json(&profile).to_string()
+}
+
+/// The form's profile from [`server_form_kept`]'s text; None when it does not read.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn server_form_restored(kept: String) -> Option<SavedServer> {
+    server_from(&serde_json::from_str(&kept).ok()?)
+}
+
 /// The profile as the form sends it: addresses trimmed, headers parsed.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn server_from_form(profile: SavedServer, headers: String) -> SavedServer {
@@ -3225,6 +3249,33 @@ mod tests {
             assert_eq!(server_from(&server_json(&p)), Some(p));
         }
         assert_eq!(server_from(&serde_json::json!({"id": "a", "url": "https://x"})).unwrap().kind, ServerKind::Subsonic, "saved before kinds");
+    }
+
+    /// What the form holds comes back whole after its screen is made anew, whatever its kind.
+    #[test]
+    fn a_form_kept_comes_back_whole() {
+        let typed = SavedServer {
+            id: "new".into(),
+            name: "Home".into(),
+            url: "https://music.lan".into(),
+            alt_url: "http://10.0.0.2:4533".into(),
+            user: "me".into(),
+            password: "secret".into(),
+            headers: HashMap::from([("X-Key".into(), "1".into())]),
+            allow_self_signed: true,
+            client_cert: "certs/new.p12".into(),
+            client_cert_password: "p12".into(),
+            proxy: Some(SavedProxy { host: "proxy.lan".into(), port: 1080, login: None }),
+            ..SavedServer::default()
+        };
+        let group = SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["a".into(), "b".into()], ..SavedServer::default() };
+        for p in [typed, group, SavedServer { id: "p".into(), kind: ServerKind::Plugin { id: "fm.nori.x".into() }, ..SavedServer::default() }] {
+            assert_eq!(server_form_restored(server_form_kept(p.clone())), Some(p));
+        }
+        assert_eq!(server_form_restored("not a form".into()), None);
+        for kind in [ServerKind::Subsonic, ServerKind::Local, ServerKind::Group, ServerKind::Plugin { id: "fm.nori.x".into() }] {
+            assert_eq!(server_kind_restored(server_kind_kept(kind.clone())), Some(kind));
+        }
     }
 
     /// A profile's proxy is kept, with its login or without; a profile without one stores none.

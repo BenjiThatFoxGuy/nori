@@ -453,14 +453,14 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
     val context = LocalContext.current
     val res = androidx.compose.ui.platform.LocalResources.current
     val p by vm.prefs.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<SavedServer?>(null) }
+    var editing by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = ProfileOpen) { mutableStateOf<SavedServer?>(null) }
     var asking by remember { mutableStateOf<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(null) }
     // Android tells an app of a Bluetooth device connecting only with this permission: asked as the switch turns on.
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.set("playOnBluetooth", "true") }
     val bluetoothAllowed = { android.os.Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
     NoriDialog(editing, { editing = null }, DialogStyle.Page) { e -> LoginScreen(vm, e) { editing = null } }
     // A group's sheet, by its id, and whether it opens on its picker of profiles to add (a group just made).
-    var group by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var group by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Pair<String, Boolean>?>(null) }
     var naming by remember { mutableStateOf(false) }
     group?.let { (id, adding) -> GroupSheet(vm, id, open = true, adding = adding, onDismiss = { group = null }) { s -> group = null; editing = s.also(vm::openLogin) } }
     NoriDialog(naming, { naming = false }) { RenameDialog("", say.newGroup, { naming = false }, title = say.newGroup) { name -> naming = false; if (name.isNotBlank()) group = vm.newGroup(name.trim()) to true } }
