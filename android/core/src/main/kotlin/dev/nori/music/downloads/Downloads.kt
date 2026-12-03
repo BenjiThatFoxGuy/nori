@@ -960,14 +960,16 @@ class Downloads(
         override fun createDownloader(request: DownloadRequest): Downloader {
             val downloader = downloaders(downloadOwner(request.id)).createDownloader(request)
             // Another profile's download, not yet stopped for it ([claim]): its requests are refused, and nothing here follows it.
-            val id = request.key ?: return downloader
+            val h = DownloadsJni.h
+            val id = request.keyIn(h) ?: return downloader
             val flow = progressOf(id)
             return object : Downloader {
                 override fun download(listener: Downloader.ProgressListener?) {
-                    val slot = DownloadsJni.open(DownloadsJni.h, id.source, id.id, SystemClock.elapsedRealtime())
+                    // The tracker it started in: after a switch its chunks reach no other profile's rows.
+                    val slot = DownloadsJni.open(h, id.source, id.id, SystemClock.elapsedRealtime())
                     downloader.download { length, bytes, percent ->
                         listener?.onProgress(length, bytes, percent)
-                        val f = DownloadsJni.note(DownloadsJni.h, slot, length, bytes, SystemClock.elapsedRealtime())
+                        val f = DownloadsJni.note(h, slot, length, bytes, SystemClock.elapsedRealtime())
                         if (!f.isNaN()) flow.value = f
                     }
                     // Returning is what has media3 and the core write the song down as downloaded, both durably;
