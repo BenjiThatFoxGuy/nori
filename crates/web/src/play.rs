@@ -917,6 +917,7 @@ fn note(n: &Note) -> Value {
         Note::SongsFailed(e) => json!({ "what": "songsFailed", "error": net_failure(e) }),
         Note::NothingToPutBack => json!({ "what": "nothingToPutBack" }),
         Note::StarFailed(e) => json!({ "what": "starFailed", "error": net_failure(e) }),
+        Note::IndexStopped(e) => json!({ "what": "indexStopped", "error": net_failure(e) }),
         _ => json!({ "what": "other" }),
     }
 }

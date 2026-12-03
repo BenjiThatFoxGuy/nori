@@ -763,7 +763,7 @@ impl Nori {
     /// library of files again (`any_rescans`), as the session does.
     pub async fn sync_index(&self) -> Result<(), JsValue> {
         let Some(client) = self.client().filter(|c| c.core().any_rescans() || c.core().any_empty_index()) else { return Ok(()) };
-        client.sync_library().await.map(|_| ()).map_err(|e| error(e.to_string()))
+        client.sync_library().await.map(|_| ()).map_err(net_error)
     }
 
     /// The search box now holds `text`: what it shows, the offline index's answer at once
