@@ -114,6 +114,8 @@ token and an index, so songs never cross the ABI twice.
 - A panic in a door answers the door's failure, never its success. `nori_core::door::door` answers zero
   or NULL, so a door whose zero or NULL means success (`nori_ios_login`, `nori_ios_open`) names its
   failure with `door_or`.
+- Opening a session takes turns (`Turns` in `session.rs`). A reopen closes the session and opens the
+  next in one turn, so two never open on one database and output.
 
 ## Where to change things
 

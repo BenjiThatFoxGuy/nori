@@ -132,7 +132,7 @@ void nori_ios_foreground(void);
 /// Drops decoded covers.
 void nori_ios_memory_warning(void);
 
-/// Closes the open session and opens the active saved server in its place: as nori_ios_open answers.
+/// Closes the open session and opens the active saved server in its place: as nori_ios_open answers. Reopens take turns.
 char *nori_ios_reopen(const char *data_dir);
 
 /// The saved servers as JSON to free: [{id, label, url, active, kind, waits, icon, letter}]; an empty

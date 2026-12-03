@@ -646,17 +646,76 @@ fn on_device(dir: &Path) -> impl FnOnce(Arc<nori_core::queue::Session>, SavedSer
     }
 }
 
-/// Closes the open session, if any, and opens the active saved server under `dir` through `start`.
+/// Closes the open session, if any, and opens the active saved server under `dir` through `start`, on a
+/// turn of `turns`.
 fn reopen(
     dir: &Path,
+    turns: &Turns,
     start: impl FnOnce(Arc<nori_core::queue::Session>, SavedServer) -> Result<(), OpenError>,
 ) -> Result<(), OpenError> {
+    let _turn = turns.take();
     // The saved list may have been changed through another handle on the database.
     with_session(|s| s.core.session.settings.writer.flush());
     let next = crate::account::opened(dir).ok().and_then(|(_, p)| p.active_server().cloned());
     closing(|s| s.close_for(next.as_ref()));
     crate::pages::forget_lists();
     open_saved(dir, "", start)
+}
+
+/// Opening a session takes turns, so two never open on one database and output: a reopen closes the
+/// session and opens the next in one turn.
+static TURNS: Turns = Turns::new();
+
+/// Turns in the order they were asked for.
+struct Turns {
+    /// Turns asked for, and the one whose it is.
+    count: Mutex<(u64, u64)>,
+    moved: Condvar,
+}
+
+impl Turns {
+    const fn new() -> Self {
+        Turns {
+            count: Mutex::new((0, 0)),
+            moved: Condvar::new(),
+        }
+    }
+
+    /// Waits for the caller's turn, which ends when the answer drops (on a panic too).
+    fn take(&self) -> Turn<'_> {
+        let mut count = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = count.0;
+        count.0 += 1;
+        self.moved.notify_all();
+        while count.1 != mine {
+            count = self.moved.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+        Turn(self)
+    }
+}
+
+struct Turn<'a>(&'a Turns);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.count.lock().unwrap_or_else(|e| e.into_inner()).1 += 1;
+        self.0.moved.notify_all();
+    }
+}
+
+#[cfg(test)]
+impl Turns {
+    /// Waits until `ready` holds of the turns asked for; [`Turns::look`] has it look again.
+    fn wait_until(&self, what: &str, ready: impl Fn(u64) -> bool) {
+        let count = self.count.lock().unwrap();
+        let (_count, waited) = self.moved.wait_timeout_while(count, nori_testdir::STUCK, |c| !ready(c.0)).unwrap();
+        assert!(!waited.timed_out(), "waited for {what}");
+    }
+
+    fn look(&self) {
+        let _count = self.count.lock().unwrap();
+        self.moved.notify_all();
+    }
 }
 
 /// A door's answer to opening a profile with `open`: NULL once open; otherwise JSON to free, `{kind,
@@ -747,6 +806,7 @@ pub unsafe extern "C" fn nori_ios_open(
         open_answer(|| {
             let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
             let id = text(server_id).unwrap_or_default();
+            let _turn = TURNS.take();
             open_saved(Path::new(&dir), &id, on_device(Path::new(&dir)))
         })
     })
@@ -766,7 +826,7 @@ pub unsafe extern "C" fn nori_ios_keep_log(dir: *const c_char, utc_offset_min: i
 }
 
 /// Closes the open session, if any, and opens the active saved server in its place: the answer as
-/// [`nori_ios_open`]'s.
+/// [`nori_ios_open`]'s. Reopens take turns.
 ///
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or `NULL`.
@@ -775,7 +835,7 @@ pub unsafe extern "C" fn nori_ios_reopen(data_dir: *const c_char) -> *mut c_char
     nori_core::door::door(|| {
         open_answer(|| {
             let dir = text(data_dir).filter(|d| !d.is_empty()).ok_or_else(|| OpenError::Other("unreadable path".into()))?;
-            reopen(Path::new(&dir), on_device(Path::new(&dir)))
+            reopen(Path::new(&dir), &TURNS, on_device(Path::new(&dir)))
         })
     })
 }
@@ -1764,16 +1824,55 @@ mod tests {
         assert_eq!((reopened["kind"].as_str(), reopened["said"].as_str()), (Some("other"), Some("no saved server")));
     }
 
-    /// A panic while a profile opens answers a failure, never an open.
+    /// A panic while a profile opens answers a failure, never an open, and frees its turn.
     #[test]
     fn a_panic_while_opening_answers_a_failure() {
         let _one = one_session();
         let dir = saved_profile("ios-open-panic");
-        let failed = answer(super::open_answer(|| super::reopen(dir.path(), |_, _| panic!("a bug"))));
+        let turns = super::Turns::new();
+        let failed = answer(super::open_answer(|| super::reopen(dir.path(), &turns, |_, _| panic!("a bug"))));
         assert_eq!(failed["kind"], "other", "{failed}");
         assert!(super::held().is_none());
         let _close = Close;
-        assert!(super::open_answer(|| super::reopen(dir.path(), on_file(dir.path()))).is_null(), "the next reopen opens");
+        assert!(super::open_answer(|| super::reopen(dir.path(), &turns, on_file(dir.path()))).is_null(), "the next turn opens");
+    }
+
+    /// Two profile switches at once (two quick edits of the group in use) open one after the other: both
+    /// open, and never two sessions at once.
+    #[test]
+    fn reopens_take_turns() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc::channel;
+        let _one = one_session();
+        let dir = saved_profile("ios-reopen-turns");
+        let _close = Close;
+        let turns = super::Turns::new();
+        let (entered, first_in) = channel();
+        let (go, first_go) = channel::<()>();
+        let second_done = AtomicBool::new(false);
+        let (dir, turns) = (&dir, &turns);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(move || {
+                super::reopen(dir.path(), turns, |queue, profile| {
+                    entered.send(()).unwrap();
+                    first_go.recv_timeout(nori_testdir::STUCK).expect("let go");
+                    on_file(dir.path())(queue, profile)
+                })
+            });
+            first_in.recv_timeout(nori_testdir::STUCK).expect("the first reopen opens");
+            let second = scope.spawn(|| {
+                let opened = super::reopen(dir.path(), turns, on_file(dir.path()));
+                second_done.store(true, Ordering::SeqCst);
+                turns.look();
+                opened
+            });
+            // The second waits for its turn, or (without turns) opens beside the first.
+            turns.wait_until("the second reopen", |asked| asked >= 2 || second_done.load(Ordering::SeqCst));
+            go.send(()).unwrap();
+            let (first, second) = (first.join().unwrap(), second.join().unwrap());
+            assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+        });
+        assert!(super::held().is_some());
     }
 
 }
