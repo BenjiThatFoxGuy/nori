@@ -1150,7 +1150,7 @@ impl Handle {
     /// changes (`Core::download_playlist`).
     pub fn download_later(&self, what: Fetch) {
         match what {
-            Fetch::Playlist(id, crate::PlaylistAt::Source { source: None }) => self.fetched(Fetch::Playlist(id.clone(), crate::PlaylistAt::Source { source: None }), move |me, songs| me.download_playlist(id, songs)),
+            Fetch::Playlist(id, at @ crate::PlaylistAt::Source { .. }) => self.fetched(Fetch::Playlist(id.clone(), at), move |me, songs| me.download_playlist(id, songs)),
             what => self.fetched(what, |me, songs| me.download(songs)),
         }
     }

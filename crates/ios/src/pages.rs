@@ -122,8 +122,8 @@ struct List {
     origin: Option<PageOrigin>,
     /// The playlist it is, when the profile may change it (the core's `playlist_editable_in`).
     editable: Option<Playlist>,
-    /// The playlist it is, by its id, when downloaded whole it is kept so as it changes: one of the
-    /// profile's own source, as the core keeps playlists (`download_playlist`).
+    /// The playlist it is, by its id, when downloaded whole it is kept so as it changes: one of a source
+    /// of the profile, as the core keeps playlists (`download_playlist`).
     kept: Option<String>,
 }
 
@@ -1179,7 +1179,7 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
                 let pl = &v.playlist;
                 let editable = playlist_editable(&client, pl).then(|| pl.clone());
                 let at = nori_core::sources::playlist_at(pl);
-                let kept = (at == nori_core::sources::PlaylistAt::Source { source: None }).then(|| pl.id.clone());
+                let kept = matches!(at, nori_core::sources::PlaylistAt::Source { .. }).then(|| pl.id.clone());
                 let list = keep(List { id: 0, token, songs: v.songs.clone(), origin: Some(Fetch::Playlist(pl.id.clone(), at).origin()), editable, kept });
                 Some(with_list(json!({
                     "head": {
@@ -1684,8 +1684,8 @@ pub unsafe extern "C" fn nori_ios_collection_download_act(kind: i32, id: *const 
             Ok((songs, _)) => songs,
             Err(error) => return action(Err::<i32, _>(error)),
         };
-        // A playlist of the profile's own source is kept downloaded as it changes.
-        let kept = Some(ItemRef::taken(&id)).filter(|it| kind == PAGE_PLAYLIST && it.at() == nori_core::sources::PlaylistAt::Source { source: None }).map(|it| it.id);
+        // A playlist of a source of the profile is kept downloaded as it changes.
+        let kept = Some(ItemRef::taken(&id)).filter(|it| kind == PAGE_PLAYLIST && matches!(it.at(), nori_core::sources::PlaylistAt::Source { .. })).map(|it| it.id);
         with_session(|s| action(Ok(act_on(s, songs, act, kept)))).unwrap_or(std::ptr::null_mut())
     })
 }

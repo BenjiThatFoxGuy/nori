@@ -527,8 +527,8 @@ private fun PlaylistPage(
         },
         headLabel = head,
         headActions = {
-            // Kept downloaded as it changes where the profile's own source keeps it, as the core keeps playlists (`download_playlist`).
-            PageActionGlyphs(PageKind.Playlist, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { playlist.source == null && !playlist.mixed })
+            // Kept downloaded as it changes where a source of the profile keeps it, as the core keeps playlists (`download_playlist`).
+            PageActionGlyphs(PageKind.Playlist, detail?.songs.orEmpty(), list.downloaded, actions, playlistId = id.takeIf { !playlist.mixed })
         },
     ) {
         when {

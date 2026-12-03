@@ -809,7 +809,7 @@ impl Client {
         let c = self.in_source(&playlist.source)?;
         c.write(write.clone()).await?;
         // The write stands; a kept playlist not brought up to date now is at the next look.
-        let kept = c.kept_playlist_written(write).await.unwrap_or_default();
+        let kept = self.kept_written_in(playlist.source.as_deref().map(|m| (m, &*c)), write).await.unwrap_or_default();
         Ok(PlaylistChanged::Done { kept })
     }
 }
@@ -1452,6 +1452,42 @@ mod tests {
         a.answer(r#"{"subsonic-response":{"status":"ok","topSongs":{"song":[{"id":"t1","title":"T1","artist":"Ann","isDir":false}]}}}"#);
         let got = block(g.autofill_as(Some(crate::settings::AutoFillKind::Songs), crate::settings::AutoFillBasis::Artist, false));
         assert_eq!(ids(&got.songs), [("t1", Some("a"))], "asked: {:?}", a.asked());
+    }
+
+    /// Download Library in a group queues the songs of its members' indexes, each from its member; a
+    /// service's rows a page showed are no library.
+    #[test]
+    fn download_library_queues_every_members_index() {
+        let (_dir, g) = indexed_group();
+        let mut queued: Vec<String> = g.core.download_queue_library().unwrap().fresh.iter().map(|k| k.text().into_owned()).collect();
+        queued.sort();
+        let key = |source: &str, id: &str| ItemKey { source: Some(source.into()), id: id.into() }.text().into_owned();
+        let mut want = vec![key("a", "1"), key("a", "2"), key("b", "1"), key("b", "9")];
+        want.sort();
+        assert_eq!(queued, want);
+    }
+
+    /// A playlist a member keeps downloaded stays kept through its group: the group's look finds the songs
+    /// added to it, and a song taken out of it in the group goes, named by its member.
+    #[test]
+    fn a_members_kept_playlist_is_kept_through_its_group() {
+        let (_dir, g, a, _b) = saved_group();
+        let playlist = |ids: &[&str]| {
+            let v: Vec<String> = ids.iter().map(|id| format!(r#"{{"id":"{id}","title":"{id}","isDir":false}}"#)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"pl","name":"P","entry":[{}]}}}}}}"#, v.join(","))
+        };
+        let key = |id: &str| ItemKey { source: Some("a".into()), id: id.into() };
+        g.core.source("a").unwrap().core.download_playlist("pl".into(), vec![crate::Song { id: "s1".into(), ..Default::default() }]).unwrap();
+        a.answer(r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"pl","name":"P"}]}}}"#);
+        a.answer(&playlist(&["s1", "s2"]));
+        let change = block(g.kept_playlists_sync(crate::transfers::KeptCheck::Opened)).unwrap();
+        assert!(change.queued.fresh.contains(&key("s2")), "{change:?}");
+        a.answer(crate::client::tests::OK);
+        a.answer(&playlist(&["s2"]));
+        let listed = crate::Playlist { id: "pl".into(), source: Some("a".into()), ..Default::default() };
+        let taken_out = PlaylistChange::Edit { songs: vec!["s1".into(), "s2".into()], index: 0, edit: crate::menus::PlaylistEdit::Remove };
+        let Ok(PlaylistChanged::Done { kept }) = block(g.clone().playlist_change(listed, taken_out)) else { panic!("changed") };
+        assert_eq!(kept.gone, [key("s1")]);
     }
 
     /// A queue saved with a member's songs restores without them once that member is removed: the place

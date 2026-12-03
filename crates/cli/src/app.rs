@@ -5172,7 +5172,7 @@ impl App {
                 self.ask_remove(songs.iter().map(nori_core::Keyed::key).collect());
             }
             // A playlist is downloaded whole, so it is kept downloaded as it changes.
-            PageAction::Download { act: DownloadAct::Missing } if matches!(fetch, Some(Fetch::Playlist(_, PlaylistAt::Source { source: None }))) => self.cmds.extend(fetch.map(Cmd::DownloadFetch)),
+            PageAction::Download { act: DownloadAct::Missing } if matches!(fetch, Some(Fetch::Playlist(_, PlaylistAt::Source { .. }))) => self.cmds.extend(fetch.map(Cmd::DownloadFetch)),
             PageAction::Download { act: DownloadAct::Missing } => {
                 let missing: Vec<Song> = songs.into_iter().filter(|s| self.downloaded.get(&nori_core::Keyed::key(s)) != Some(&SongDownload::Done)).collect();
                 self.cmds.push(Cmd::Download(missing));
