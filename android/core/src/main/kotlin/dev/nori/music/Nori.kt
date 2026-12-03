@@ -151,7 +151,7 @@ class Nori private constructor(private val context: Context) {
         }
         // Its downloads, its members' among them, their files' names settled before anything looks one up.
         downloads.settleNames(core)
-        dev.nori.music.downloads.DownloadsJni.use(core)
+        downloads.use(core)
         return Opened(key, id, core, Client(core, transport, coverNet).also { c -> p?.let { c.setProfile(it.net()) }; currentClient.set(c); plugins.openClient(c) })
     }
 

@@ -282,6 +282,15 @@ class Downloads(
     }
 
     /**
+     * Makes [core]'s downloads the ones followed and shown ([DownloadsJni.use]): the marks and progress of the
+     * profile before go, as its downloads do ([switching]).
+     */
+    fun use(core: Core) {
+        DownloadsJni.use(core)
+        main.post { progress.clear(); _marks.value = emptyMap() }
+    }
+
+    /**
      * A profile opened ([dev.nori.music.Nori]): its downloads are the ones shown and run from now on. The table
      * is published and what an earlier process left of them picked up, on the pool.
      */
