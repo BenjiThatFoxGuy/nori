@@ -108,6 +108,7 @@ impl Rig {
     }
 
     fn hold(&self, point: Point) {
+        assert_ne!(point, Point::Waiting, "reached under the loader's lock");
         self.points.lock().held = Some(point);
     }
 
@@ -895,6 +896,26 @@ fn until(count: &Count, n: usize) {
     count.until(|c| c == n);
 }
 
+/// Waits until `n` workers wait for work.
+fn until_idle<P: Paint>(loader: &Loader<P>, n: usize) {
+    let rig = &loader.inner.test;
+    let deadline = Instant::now() + STUCK;
+    loop {
+        // A worker counts itself idle and reaches `Waiting` under `jobs`: a change to look at again.
+        let seen = {
+            let jobs = loader.inner.jobs.lock();
+            if jobs.idle == n {
+                return;
+            }
+            rig.points.lock().reached[Point::Waiting as usize]
+        };
+        let mut p = rig.points.lock();
+        while p.reached[Point::Waiting as usize] == seen {
+            assert!(!rig.passed.wait_until(&mut p, deadline).timed_out(), "{n} workers never waited");
+        }
+    }
+}
+
 /// Starts three workers by holding three covers' decoding at once.
 fn three_at_once(loader: &Loader<Threads>, alive: &Count) {
     loader.paint().hold(true);
@@ -1048,7 +1069,7 @@ fn a_worker_left_alone_after_a_rest_rests() {
     // painting.
     loader.load("http://s/new", 8, 8).unwrap();
     assert_eq!(alive.get(), 2);
-    loader.inner.test.until(Point::Waiting, 1);
+    until_idle(&loader, 1);
     loader.paint().hold_width(None);
     until_resting(&loader);
     pass(&loader, IDLE);
