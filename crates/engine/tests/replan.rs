@@ -245,7 +245,8 @@ fn a_song_chosen_while_paused_shows_no_mix_out() {
     rig.time.run(Duration::from_millis(500));
     let s = rig.engine.status();
     assert_eq!((s.index, s.mix_out), (Some(1), None), "{s:?}");
-    assert_eq!(rig.mix_outs.lock().unwrap().last(), Some(&None), "said as it went: {:?}", rig.mix_outs.lock().unwrap());
+    let said = rig.mix_outs.lock().unwrap().clone();
+    assert_eq!(said.last(), Some(&None), "said as it went: {said:?}");
 }
 
 /// A queue handed over in the middle of a mix: the song mixed out of starts where its ending was, and the

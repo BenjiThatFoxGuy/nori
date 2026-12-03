@@ -1841,7 +1841,7 @@ fn offloaded_song_cut_by_a_failing_server_waits_or_fails() {
 /// more there, fails with the server's reason and the queue skips on.
 #[test]
 fn offload_song_refused_ahead_is_asked_again_at_its_turn() {
-    let Some(d) = encoder() else { return };
+    let d = encoder().expect("ffmpeg makes the songs");
     let (a, b) = (mp3(&d, "a", 30, 440), mp3(&d, "b", 3, 660));
     for back in [true, false] {
         let server = Arc::new(Server::default());
@@ -2537,7 +2537,7 @@ fn count_read_after_a_join_is_the_next_songs() {
 /// on there, though counted from the join it lags by it would be on the next song.
 #[test]
 fn a_lagging_count_near_a_join_stays_on_its_song() {
-    let Some(d) = encoder() else { return };
+    let d = encoder().expect("ffmpeg makes the songs");
     let (a, b) = (mp3(&d, "a", 3, 440), mp3(&d, "b", 3, 660));
     let server = Arc::new(Server::default());
     serve(&server, &[("a", &a), ("b", &b)]);
