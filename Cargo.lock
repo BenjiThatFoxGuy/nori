@@ -5443,6 +5443,7 @@ dependencies = [
  "libc",
  "nori-model",
  "nori-tasks",
+ "nori-testdir",
  "nori-time",
  "parking_lot",
  "qrcode",
