@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use nori_core::covers::is_provider_cover;
 use nori_core::covers::CoverNet;
 use nori_core::transport::{FailureKind, Transport, TransportError};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::decode::{self, header, Decoder};
 use crate::disk::{DiskCache, Key};
@@ -283,6 +283,9 @@ struct Inner<P: Paint> {
     paint: P,
     timeout_ms: u32,
     idle: Duration,
+    /// Where a test holds a thread, and the clock it moves ([`tests::Rig`]).
+    #[cfg(test)]
+    test: tests::Rig,
 }
 
 pub struct Loader<P: Paint = Rgba> {
@@ -375,6 +378,8 @@ impl<P: Paint> Loader<P> {
             paint,
             timeout_ms: config.timeout_ms,
             idle: config.idle,
+            #[cfg(test)]
+            test: tests::Rig::default(),
         };
         Loader { inner: Arc::new(inner) }
     }
@@ -624,11 +629,35 @@ impl<P: Paint> Inner<P> {
         self.disk.get_or_init(|| self.dir.as_ref().and_then(|d| DiskCache::open(d, self.disk_bytes).ok())).as_ref()
     }
 
+    /// What failures are remembered by.
+    #[cfg(not(test))]
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    /// Waits for work, `idle` at most; whether the time ran out first.
+    #[cfg(not(test))]
+    fn wait_idle(&self, jobs: &mut MutexGuard<'_, Jobs<P::Picture>>) -> bool {
+        self.work.wait_for(jobs, self.idle).timed_out()
+    }
+
+    /// What failures are remembered by, on the test's clock.
+    #[cfg(test)]
+    fn now(&self) -> Instant {
+        self.test.now()
+    }
+
+    /// Waits for work, `idle` at most on the test's clock; whether the time ran out first.
+    #[cfg(test)]
+    fn wait_idle(&self, jobs: &mut MutexGuard<'_, Jobs<P::Picture>>) -> bool {
+        self.test.wait_idle(&self.work, jobs, self.idle)
+    }
+
     /// The remembered failure for `key`, while it rests.
     fn failed(&self, key: Key) -> Option<Error> {
         let mut failures = self.failures.lock();
         let (at, e) = failures.get(&key)?;
-        if at.elapsed() < FAILURE_REST {
+        if self.now().duration_since(*at) < FAILURE_REST {
             return Some(e.clone());
         }
         failures.remove(&key);
@@ -699,7 +728,7 @@ impl<P: Paint> Inner<P> {
                     jobs.idle += 1;
                     // The last idle worker waits `idle` at most, then rests the loader.
                     let timed_out = if jobs.idle == jobs.workers {
-                        self.work.wait_for(&mut jobs, self.idle).timed_out()
+                        self.wait_idle(&mut jobs)
                     } else {
                         self.work.wait(&mut jobs);
                         false
@@ -752,7 +781,7 @@ impl<P: Paint> Inner<P> {
     /// remembered.
     fn deliver(&self, job: Job, result: Result<P::Picture, Error>) {
         if let Err(e @ (Error::Status(_) | Error::Decode(decode::Error::Unknown | decode::Error::TooLarge))) = &result {
-            self.failures.lock().insert(job.key(), (Instant::now(), e.clone()));
+            self.failures.lock().insert(job.key(), (self.now(), e.clone()));
         }
         let waiters = self.jobs.lock().flights.remove(&job).map(|f| f.waiters).unwrap_or_default();
         for (_, done) in waiters {
@@ -786,6 +815,9 @@ impl<P: Paint> Inner<P> {
         }
         jobs.returning += 1;
         *returning = true;
+        drop(jobs);
+        #[cfg(test)]
+        self.test.at(tests::Point::Handed);
     }
 
     /// A fetch thread: fetches the newest flight to fetch until none is left, keeping each file, and hands
@@ -828,6 +860,9 @@ impl<P: Paint> Inner<P> {
                 (_, Ok(bytes)) => {
                     f.state = FlightState::Fetched { bytes };
                     self.enqueue(&mut jobs, job, true);
+                    drop(jobs);
+                    #[cfg(test)]
+                    self.test.at(tests::Point::Fetched);
                 }
                 (_, Err(e)) => {
                     drop(jobs);
@@ -952,46 +987,4 @@ impl<P: Paint> Inner<P> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use nori_core::covers::CoverNet;
-
-    use super::{Config, Loader};
-    use crate::disk::Key;
-    use crate::memory::{Image, Sized};
-    use crate::scale::Alpha;
-
-    #[test]
-    fn trim_drops_decoded_covers() {
-        let loader = Loader::new(
-            Config {
-                dir: None,
-                disk_bytes: 0,
-                memory_bytes: 1 << 20,
-                workers: 1,
-                fetches: 1,
-                alpha: Alpha::Straight,
-                timeout_ms: 0,
-                idle: std::time::Duration::from_secs(60),
-            },
-            CoverNet::new(),
-        );
-        loader.inner.memory.put(
-            Sized {
-                key: Key([1; 16]),
-                width: 1,
-                height: 1,
-            },
-            Arc::new(Image {
-                width: 1,
-                height: 1,
-                pixels: Box::new([9, 8, 7, 6]),
-            }),
-            4,
-        );
-        assert!(loader.inner.memory.bytes() >= 4);
-        loader.trim();
-        assert_eq!(loader.inner.memory.bytes(), 0);
-    }
-}
+mod tests;

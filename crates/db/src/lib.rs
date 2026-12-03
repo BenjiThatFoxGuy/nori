@@ -602,6 +602,19 @@ mod tests {
         index(c, &[], &[], &[s]).unwrap();
     }
 
+    /// Where the transaction test is: the other write found the database held, the transaction
+    /// committed, the other write ended.
+    static TURN: std::sync::Mutex<(bool, bool, bool)> = std::sync::Mutex::new((false, false, false));
+    static TURNED: std::sync::Condvar = std::sync::Condvar::new();
+
+    /// The other connection's busy handler: says it waits, then tries again once the transaction committed.
+    fn after_the_transaction(_: i32) -> bool {
+        let mut t = TURN.lock().unwrap();
+        t.0 = true;
+        TURNED.notify_all();
+        TURNED.wait_timeout_while(t, nori_testdir::STUCK, |t| !t.1).unwrap().0.1
+    }
+
     /// A transaction that reads before it writes holds the database from its start: another
     /// connection's write waits for it, rather than making its own write fail as "database is locked".
     #[test]
@@ -609,20 +622,23 @@ mod tests {
         let dir = nori_testdir::TempDir::new("db-busy");
         let path = dir.join("busy.db").to_string_lossy().into_owned();
         let mut a = open(&path, "s").unwrap();
+        let b = open(&path, "s").unwrap();
+        b.busy_handler(Some(after_the_transaction)).unwrap();
         let tx = a.transaction().unwrap();
         let n: i64 = tx.query_row("SELECT count(*) FROM kv", [], |r| r.get(0)).unwrap();
-        let (done, wrote) = std::sync::mpsc::channel();
-        let other = path.clone();
-        let b = std::thread::spawn(move || {
-            let r = open(&other, "s").unwrap().execute("INSERT INTO kv VALUES('s','b','1')", []);
-            let _ = done.send(());
+        let other = std::thread::spawn(move || {
+            let r = b.execute("INSERT INTO kv VALUES('s','b','1')", []);
+            TURN.lock().unwrap().2 = true;
+            TURNED.notify_all();
             r
         });
-        // Long enough for the other write to land, were it not held off.
-        let _ = wrote.recv_timeout(std::time::Duration::from_millis(300));
+        let waited = TURNED.wait_timeout_while(TURN.lock().unwrap(), nori_testdir::STUCK, |t| !t.0 && !t.2).unwrap().0.0;
+        assert!(waited, "the other write went ahead of the transaction");
         tx.execute("INSERT INTO kv VALUES('s','a',?1)", [n.to_string()]).unwrap();
         tx.commit().unwrap();
-        assert_eq!(b.join().unwrap().unwrap(), 1, "the other write lands after");
+        TURN.lock().unwrap().1 = true;
+        TURNED.notify_all();
+        assert_eq!(other.join().unwrap().unwrap(), 1, "the other write lands after");
     }
 
     #[test]
