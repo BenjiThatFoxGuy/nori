@@ -5,6 +5,7 @@
   import { reading } from "../state/library.svelte";
   import { route } from "../state/route.svelte";
   import type { Album, Playlist } from "../state/types";
+  import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -22,9 +23,12 @@
     let gone = false;
     void (async () => {
       let offset = p?.albums?.length ?? 0;
-      // A page that fails ends the reading here; the row shown again reads it again.
+      // A page that fails is said and ends the reading here; the row shown again reads it again.
       for (let more = p?.more; more && !gone; ) {
-        const next = await page(offset).catch(() => null);
+        const next = await page(offset).catch((e) => {
+          if (!gone) ui.say(W.pageFailed(e));
+          return null;
+        });
         if (gone || !next?.albums) return;
         rest = [...rest, ...next.albums];
         offset += next.albums.length;

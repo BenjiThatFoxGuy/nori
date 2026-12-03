@@ -127,6 +127,15 @@ const profilesListed = (n, on) =>
     on,
   );
 
+/** Opens profile `to` from the top bar's profile menu, the page shown staying where it is. */
+async function switchTo(to) {
+  const at = (await profiles()).list.findIndex((p) => p.id === to);
+  await page.click("#profile-mark");
+  await page.waitForSelector(".popover .popover-item.profile");
+  await (await page.$$(".popover .popover-item.profile"))[at].click();
+  await page.waitForFunction(async (id) => (await window.ask("open_profile")) === id, { timeout: 30000, polling: 200 }, to);
+}
+
 /** Picks `label` in the menu of profile `id`'s row; the menu's words. */
 async function profileMenu(id, label) {
   await page.click(`${profileRow(id)} .glyph`);
@@ -1241,6 +1250,62 @@ if (!only || only.includes("stale")) {
   expect(albumSwap.held.rows === 0 && !albumSwap.held.more && albumSwap.read.rows > 0 && albumSwap.read.more, "a member's album opened over another member's of the same id shows none of its songs while it reads");
 }
 
+if (!only || only.includes("historyswitch")) {
+  // History's next page, asked before another profile opens and answered after, is not added to the other
+  // profile's list; a next page that fails is said, and nearing the end again asks again. Its reads are
+  // answered here (`history`), so the list is long enough to read on.
+  await noPane();
+  await hash("#/settings/Servers", "settings");
+  const first = await openProfile();
+  const second = await addProfile();
+  await page.click(`${profileRow(first.id)} .opens`);
+  await profilesListed(2, first.id);
+  const tracks = (await read({ kind: "album", id: album("Long Album", "Nori E2E") })).songs;
+  const history = (n, next) => ({ songs: Array.from({ length: n }, (_, i) => tracks[i % tracks.length]), next });
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Object.assign(window, { firstPages: [], nextPages: [], unfake: () => (Worker.prototype.postMessage = post) });
+    Worker.prototype.postMessage = function (m, ...rest) {
+      const q = m?.call === "read" ? JSON.parse(m.args[0]) : null;
+      if (q?.kind !== "history") return post.call(this, m, ...rest);
+      const answer = (value, error) => this.onmessage({ data: error === undefined ? { id: m.id, value: JSON.stringify(value) } : { id: m.id, error } });
+      if (q.after) window.nextPages.push(answer);
+      else setTimeout(() => answer(window.firstPages.shift()));
+    };
+  });
+  const rows = () => page.$$eval("#main .songs li", (l) => l.length);
+  const toEnd = () => page.evaluate(() => document.querySelector("#main .songs li:last-child").scrollIntoView());
+  const asked = (n) => page.waitForFunction((x) => window.nextPages.length === x, { timeout: 10000 }, n).then(() => true, () => false);
+  await page.evaluate((a, b) => window.firstPages.push(a, b), history(60, { startedMs: 2, row: 0 }), history(2, null));
+  await hash("#/history", "history");
+  await page.waitForFunction(() => document.querySelectorAll("#main .songs li").length === 60, { timeout: 10000 });
+  await toEnd();
+  const readOn = await asked(1);
+  await switchTo(second.id);
+  await page.waitForFunction(() => document.querySelectorAll("#main .songs li").length === 2, { timeout: 30000 });
+  await page.evaluate((p) => window.nextPages[0](p), history(4, { startedMs: 1, row: 0 }));
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const afterSwitch = await rows();
+  await page.evaluate((a) => window.firstPages.push(a), history(60, { startedMs: 2, row: 0 }));
+  await switchTo(first.id);
+  await page.waitForFunction(() => document.querySelectorAll("#main .songs li").length === 60, { timeout: 30000 });
+  await toEnd();
+  await asked(2);
+  await page.evaluate(() => window.nextPages[1](undefined, { kind: "transport", failureKind: "Timeout", detail: "" }));
+  const toast = await page.waitForSelector(".toast", { timeout: 5000 }).then((t) => t.evaluate((x) => x.textContent), () => "");
+  await page.evaluate(() => document.querySelector("#main .songs li").scrollIntoView());
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await toEnd();
+  const askedAgain = await asked(3);
+  await page.evaluate(() => window.unfake());
+  await hash("#/settings/Servers", "settings");
+  await removeProfile(second.id);
+  await profilesListed(1, first.id);
+  report.historyswitch = { readOn, afterSwitch, toast, askedAgain };
+  expect(readOn && afterSwitch === 2, "History's next page asked before another profile opened is not added to that profile's list");
+  expect(toast.startsWith("Couldn’t load this page") && askedAgain, "History's next page that fails is said, and nearing the end again asks again");
+}
+
 if (!only || only.includes("bound")) {
   // A playlist page of one profile, another opened under it: a change made from its rows (bound to the
   // profile they were read of) goes nowhere, nor one bound to none, the playlist as it was; bound to the
@@ -1269,13 +1334,6 @@ if (!only || only.includes("bound")) {
   await hash("#/settings/Servers", "settings");
   await page.click(`${profileRow(first.id)} .opens`);
   await profilesListed(2, first.id);
-  const switchTo = async (to) => {
-    const at = (await profiles()).list.findIndex((p) => p.id === to);
-    await page.click("#profile-mark");
-    await page.waitForSelector(".popover .popover-item.profile");
-    await (await page.$$(".popover .popover-item.profile"))[at].click();
-    await page.waitForFunction(async (id) => (await window.ask("open_profile")) === id, { timeout: 30000, polling: 200 }, to);
-  };
   await hash("#/search/far%20song", "search");
   await page.waitForSelector("#main .few li, #main .songs li", { timeout: 30000 });
   const unwatch = await watchCalls();
