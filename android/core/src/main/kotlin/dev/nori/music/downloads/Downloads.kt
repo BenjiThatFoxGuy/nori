@@ -302,6 +302,23 @@ class Downloads(
     }
 
     /**
+     * Profile [owner] is gone: its downloads leave media3's queue and their files the download cache, finished
+     * ones too. A download named before 1.3 names no profile and stays.
+     */
+    fun forget(owner: String) = io.execute {
+        val names = runCatching {
+            DefaultDownloadIndex(sources.database).getDownloads().use { c -> buildList { while (c.moveToNext()) c.download.request.id.takeIf { downloadOwner(it) == owner }?.let(::add) } }
+        }.getOrElse { Log.w(TAG, "could not read the downloads of a removed profile", it); return@execute }
+        if (names.isEmpty()) return@execute
+        main.post {
+            runCatching {
+                DownloadService.start(context, DownloadWorker::class.java)
+                for (name in names) manager.removeDownload(name)
+            }.onFailure { Log.w(TAG, "could not remove ${names.size} downloads of a removed profile", it) }
+        }
+    }
+
+    /**
      * Downloads saved before their rows said how their files are named (the core's `download_names_unsettled`):
      * a group named its members' songs otherwise than each member did. [c], a profile's core as it opens, is
      * told which of the names it asks about media3 holds: one asked whole as a finished download, any other as a
