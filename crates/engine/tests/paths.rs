@@ -1591,6 +1591,39 @@ fn stopping(_: PlaybackError) -> OnError {
     OnError::Stop
 }
 
+/// On the CPU, the next song refused by its server (a 403, asked twice) while opened ahead in the first
+/// song's last seconds; the first paused before its end, the server back, and played again two minutes
+/// later: the next song is asked again at its turn and plays.
+#[test]
+fn a_song_that_failed_ahead_before_a_pause_plays_after_it() {
+    let (a, b) = (ramp(30 * 44_100, 16, 3), ramp(3 * 44_100, 16, 5));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &wav(44_100, 16, &a)), ("b", &wav(44_100, 16, &b))]);
+    server.refused.lock().push(("b".into(), 403));
+    let songs = vec![("a".into(), "wav".into(), 30_000), ("b".into(), "wav".into(), 3_000)];
+    let rig = Rig::new(server.clone(), songs, app(), None, Settings::default());
+    rig.engine.play_at(0, 0);
+    // Read to its end within the output's ten seconds, a opens b by 20 s; b fails within a second.
+    let late_in_a = |r: &Rig| {
+        r.engine.look();
+        let s = r.engine.status();
+        s.index == Some(0) && s.position_ms >= 27_000
+    };
+    assert!(rig.time.until(Duration::from_secs(40), || late_in_a(&rig)), "{:?}", rig.engine.status());
+    rig.engine.pause_now();
+    assert!(rig.wait(10, |r| r.engine.status().state == State::Paused), "{:?}", rig.engine.status());
+    let s = rig.engine.status();
+    assert!(s.index == Some(0) && s.position_ms < 29_500, "paused in a: {s:?}");
+    assert!(server.asked("b") >= 2 && !rig.heard_song("b"), "b refused ahead: {:?}", server.asked.lock());
+    server.refused.lock().clear();
+    rig.run(120_000);
+    rig.engine.play();
+    let failed = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Error { .. }));
+    assert!(rig.time.until(Duration::from_secs(60), || rig.heard_song("b") || failed(&rig)), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    assert!(rig.heard_song("b") && !failed(&rig), "b plays: {:?}", rig.events.lock());
+    rig.engine.stop();
+}
+
 /// A song that failed while opened ahead of the one playing, where the failure rules stop: Next goes on
 /// from the failed song. With nothing after it, nothing is asked for; the song after it waits for its
 /// server as briefly as a skip (a 502: asked twice); with repeat all, the first song plays again.
