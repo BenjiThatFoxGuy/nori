@@ -91,7 +91,9 @@ class MixesWidget : NoriWidget() {
                 val (wDp, hDp) = Widgets.sizeDp(context, id)
                 val v = shelf(context, R.layout.widget_mixes, look, hDp)
                 val say = Say.current
-                val tiles = if (!nori.settings.value.loggedIn) emptyList() else if (nori.rules.feed) {
+                // The rules of the profile as it opened: a group's feed is its members', known once they open.
+                val feed = nori.settings.value.loggedIn && withContext(Dispatchers.IO) { runCatching { nori.core }; nori.rules.feed }
+                val tiles = if (!nori.settings.value.loggedIn) emptyList() else if (feed) {
                     runCatching { nori.library.featuredPlaylists() }.getOrDefault(emptyList()).map { p ->
                         ShelfTile(PageOrigin(OriginKind.PLAYLIST, p.id), p.name, listOfNotNull(p.coverArt), false, p.source)
                     }
