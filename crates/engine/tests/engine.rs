@@ -1349,6 +1349,29 @@ fn pause_fades_to_silence_heard() {
     assert!(rig.heard.lock().iter().any(|&v| v > 2000 && v < 6000), "a ramp down, not a cut");
 }
 
+/// A seek while a pause still fades lands where asked and stands there: the fade heard is of the music
+/// before it. A place said to run on from the seek would be sent to the other devices and never heard.
+#[test]
+fn a_seek_while_a_pause_fades_stands_where_asked() {
+    let a = vec![8000i16; RATE as usize * 2 * 60];
+    let extra = Extra { periods: Some((RATE as usize / 100, 250_000)), ..Extra::default() };
+    let rig = Rig::build(files(&[("a", &a)]), sim::App::new(), Settings { fade_ms: 150, ..Settings::default() }, extra);
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
+    rig.engine.pause();
+    rig.run(20);
+    let s = rig.engine.status();
+    assert!(s.positions_at(s.at + Duration::from_secs(10), s.buffering).0 > s.position_ms, "the pause still fades: {s:?}");
+    rig.engine.seek(30_000);
+    let stands = |what: &str| {
+        let s = rig.engine.status();
+        assert_eq!(s.positions_at(s.at + Duration::from_secs(10), s.buffering).0, 30_000, "{what}: {s:?}");
+    };
+    stands("pressed");
+    rig.run(20);
+    stands("taken");
+}
+
 /// Behind a device that plays each pull later (a cpal stream over Bluetooth), the place said follows the
 /// ear through a pause and play: it runs on through the fade still heard, stops where the music stops,
 /// and moves again only once the music is heard again.
