@@ -1373,6 +1373,13 @@ pub fn download_name(id: &str, owner: &str) -> String {
     ItemKey { source: Some(owner.to_string()), id: id.to_string() }.text().into_owned()
 }
 
+/// The profile whose rows hold the download saved as `name` ([`download_name`]): its requests go through
+/// that profile's connections alone. None for a name from before 1.3, a song's id, which names no profile.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn download_owner(name: &str) -> Option<String> {
+    ItemKey::from_text(name).source
+}
+
 /// A name a download from before 1.3 may be saved under, asked of the platform's store: `whole`, a
 /// finished file (the row says it finished), else a part, its own bytes so far. Another account's finished
 /// file of the same name is no waiting download's part.
@@ -2150,6 +2157,12 @@ mod tests {
     }
 
     /// A tracker knowing `ids` weigh `size` each (0 unknown).
+    #[test]
+    fn a_download_name_says_its_profile() {
+        assert_eq!(download_owner(&download_name("song", "p1")).as_deref(), Some("p1"));
+        assert_eq!(download_owner(&stored_name("song", "p1", None)), None, "a name from before 1.3 names no profile");
+    }
+
     #[test]
     fn sections_list_each_song_once_by_its_key() {
         let own = ItemKey::own("x");

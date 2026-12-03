@@ -52,6 +52,7 @@ import dev.nori.music.ffi.transfers.KeptChange
 import dev.nori.music.ffi.transfers.NoticeKind
 import dev.nori.music.ffi.transfers.SummaryText
 import dev.nori.music.ffi.transfers.SummaryTitle
+import dev.nori.music.ffi.transfers.downloadOwner
 import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.ffi.model.itemKeyTexts
@@ -181,25 +182,31 @@ class Downloads(
             .onFailure { Log.w(TAG, "downloads wait for a validated network: could not watch the network", it) }
     }
 
-    val manager: DownloadManager by lazy {
-        // media3's own wiring (DefaultDownloadIndex, DefaultDownloaderFactory over the download cache),
-        // with each downloader wrapped so its progress reaches [progress]. media3 itself only tells
-        // whoever asks for the list of downloads, and asking would mean polling.
-        //
-        // Runnable::run: each download copies its bytes on the thread media3 already gave it. Handing
-        // them to a pool instead caps the downloads that actually move at the pool's size, whatever
-        // maxParallelDownloads says - a pool of two was why "5 at once" moved two songs and left three
-        // rings standing at nought.
-        // What comes from the network is analysed as it downloads (MeasuringSink): AutoMix, the lyrics' sync and
-        // the loudness of an untagged song read it later, and a song so measured is not read back from the disk.
-        val resolved = androidx.media3.datasource.ResolvingDataSource.Factory(sources.audioNetwork) { spec ->
+    /**
+     * media3's own wiring (DefaultDownloaderFactory over the download cache) for a download saved by profile
+     * [owner], over that profile's own network ([MediaSources.downloadNetwork]).
+     *
+     * Runnable::run: each download copies its bytes on the thread media3 already gave it. Handing them to a
+     * pool instead caps the downloads that actually move at the pool's size, whatever maxParallelDownloads
+     * says - a pool of two was why "5 at once" moved two songs and left three rings standing at nought.
+     * What comes from the network is analysed as it downloads (MeasuringSink): AutoMix, the lyrics' sync and
+     * the loudness of an untagged song read it later, and a song so measured is not read back from the disk.
+     */
+    private fun downloaders(owner: String?): DownloaderFactory {
+        val resolved = androidx.media3.datasource.ResolvingDataSource.Factory(sources.downloadNetwork(owner)) { spec ->
             spec.withUri(Uri.parse(clientOf().resolveStreamUrl(spec.uri.toString(), spec.position.toULong())))
         }
         val measured = androidx.media3.datasource.DataSource.Factory {
             androidx.media3.datasource.TeeDataSource(resolved.createDataSource(), dev.nori.music.playback.MeasuringSink(analyses()))
         }
         val upstream = CacheDataSource.Factory().setCache(sources.downloadCache).setUpstreamDataSourceFactory(measured)
-        DownloadManager(context, DefaultDownloadIndex(sources.database), TrackedDownloaders(DefaultDownloaderFactory(upstream, Runnable::run))).apply {
+        return DefaultDownloaderFactory(upstream, Runnable::run)
+    }
+
+    private val lazyManager = lazy {
+        // Each downloader is wrapped so its progress reaches [progress]. media3 itself only tells whoever asks
+        // for the list of downloads, and asking would mean polling.
+        DownloadManager(context, DefaultDownloadIndex(sources.database), TrackedDownloaders()).apply {
             // The queue runs in the order songs were asked for, this many at a time; a failure or a
             // cancel frees its slot for the next in line. DownloadWorker keeps it in step with the setting.
             maxParallelDownloads = parallel()
@@ -208,21 +215,24 @@ class Downloads(
                 // The queue as media3 restored it from its index: the downloads a force stop interrupted
                 // start again from where their bytes end, and the batch counts them from here.
                 override fun onInitialized(m: DownloadManager) {
+                    claim(m)
                     for (d in m.currentDownloads) follow(d, d.request.key ?: continue)
                 }
 
                 override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) {
-                    val id = d.request.key ?: return
+                    val h = DownloadsJni.h
+                    val id = d.request.keyIn(h) ?: return
                     follow(d, id, e?.let(::downloadFailure))
-                    if (d.state == Download.STATE_COMPLETED) settle(id, true)
+                    if (d.state == Download.STATE_COMPLETED) settle(h, id, true)
                 }
 
                 override fun onDownloadRemoved(m: DownloadManager, d: Download) {
-                    val id = d.request.key ?: return
-                    val flags = DownloadsJni.removed(DownloadsJni.h, id.source, id.id)
+                    val h = DownloadsJni.h
+                    val id = d.request.keyIn(h) ?: return
+                    val flags = DownloadsJni.removed(h, id.source, id.id)
                     progress.remove(id)
                     if (flags and DownloadsJni.MARKS != 0) refreshMarks()
-                    settle(id, false)
+                    settle(h, id, false)
                     if (flags and DownloadsJni.DRAINED != 0) summarise()
                 }
 
@@ -232,6 +242,25 @@ class Downloads(
                     if (processingNow() != null) hold()
                 }
             })
+        }
+    }
+    val manager: DownloadManager by lazyManager
+
+    /**
+     * The profile in use is about to change: every download stops where it is, its bytes kept, until a profile
+     * holding it opens ([claim]). Until then none makes a request, and never through another profile's
+     * connections ([dev.nori.music.net.Http.downloadCalls]).
+     */
+    fun switching() {
+        main.post { if (lazyManager.isInitialized()) manager.setStopReason(null, STOP_PROFILE_AWAY) }
+    }
+
+    /** The downloads the profile in use holds run, and any other profile's wait for it. Main thread, where media3 reports. */
+    private fun claim(m: DownloadManager) {
+        val h = DownloadsJni.h
+        if (h == 0L) return
+        for (d in m.currentDownloads) {
+            stopReasonFor(d.stopReason, DownloadsJni.named(h, d.request.id) != null)?.let { m.setStopReason(d.request.id, it) }
         }
     }
 
@@ -253,13 +282,14 @@ class Downloads(
     }
 
     /**
-     * A profile opened ([dev.nori.music.Nori]): its downloads are the ones shown from now on. The table is
-     * published and what an earlier process left of them picked up, on the pool.
+     * A profile opened ([dev.nori.music.Nori]): its downloads are the ones shown and run from now on. The table
+     * is published and what an earlier process left of them picked up, on the pool.
      */
     fun opened() = io.execute {
         publish()
         resumed = false
         reconcile()
+        main.post { if (lazyManager.isInitialized()) claim(manager) }
     }
 
     /**
@@ -298,36 +328,50 @@ class Downloads(
     fun doneSongs(): List<Song> = songs(true)
     private fun ids(done: Boolean): List<ItemKey> = runCatching { core.downloadIds(done) }.getOrDefault(emptyList())
 
-    /** Downloads that finished (true) or left the queue (false) and are not written down yet, in order. */
+    /**
+     * Downloads that finished (true) or left the queue (false) and are not written down yet, in order, with the
+     * handle ([DownloadsJni.h]) each was keyed in.
+     */
     private val settledIds = ArrayList<ItemKey>()
     private val settledDone = ArrayList<Boolean>()
+    private val settledIn = ArrayList<Long>()
 
     /**
      * Writes down that a download finished or went. They are gathered and written together, in one call
      * and one transaction, followed by one [publish]: stopping a library's worth of downloads reports each
      * song on its own, and writing each on its own was a call, a statement and a count per song.
      */
-    private fun settle(id: ItemKey, finished: Boolean) {
+    private fun settle(h: Long, id: ItemKey, finished: Boolean) {
         val first = synchronized(settledIds) {
-            settledIds.add(id); settledDone.add(finished)
+            settledIds.add(id); settledDone.add(finished); settledIn.add(h)
             settledIds.size == 1
         }
         if (first) io.execute(::writeSettled)
     }
 
     private fun writeSettled() {
+        val c = runCatching { core }.getOrNull()
+        val h = DownloadsJni.h
+        // One keyed in the profile before a switch is written by that profile's own [reconcile] as it opens again.
         val (ids, done) = synchronized(settledIds) {
-            (ArrayList(settledIds) to ArrayList(settledDone)).also { settledIds.clear(); settledDone.clear() }
+            val mine = settledIn.indices.filter { settledIn[it] == h }
+            (mine.map(settledIds::get) to mine.map(settledDone::get)).also { settledIds.clear(); settledDone.clear(); settledIn.clear() }
         }
+        if (ids.isEmpty() || c == null) return
         // A finished download is the permanent copy; the streamed one is the same bytes twice, so it
         // goes. (A song streamed before it was downloaded lives in both.)
         for (i in ids.indices) if (done[i]) sources.dropStreamCopies(ids[i])
-        runCatching { core.downloadSettle(ids, done) }.onFailure { Log.w(TAG, "could not write ${ids.size} settled downloads", it) }
+        runCatching { c.downloadSettle(ids, done) }.onFailure { Log.w(TAG, "could not write ${ids.size} settled downloads", it) }
         publish()
-        val got = ids.filterIndexed { i, _ -> done[i] }
+        readBack(ids.filterIndexed { i, _ -> done[i] })
+    }
+
+    /**
+     * Saved songs [got] get what each needs - its lyrics, its analysis read back from the disk, the beat model -
+     * which is the core's, decided and started here, one song at a time on threads of its own.
+     */
+    private fun readBack(got: List<ItemKey>) {
         if (got.isEmpty()) return
-        // What each needs - its lyrics, its analysis read back from the disk, the beat model - is the core's,
-        // decided and started here, one song at a time on threads of its own.
         runCatching { dev.nori.music.playback.MeasureJni.processSaved(analyses(), itemKeyTexts(got).toTypedArray()) }.onFailure { Log.w(TAG, "could not read ${got.size} downloads back", it) }
         watchMarks()
         // Each shows as processing until its lyrics, analysis and beats are over, or a step runs past its time.
@@ -453,7 +497,7 @@ class Downloads(
         }.getOrDefault(emptyList())
         val r = runCatching { core.downloadRecover(known) }.getOrElse { Log.w(TAG, "could not recover the queue", it); return }
         for (id in r.finished) sources.dropStreamCopies(id)
-        if (r.finished.isNotEmpty()) publish()
+        if (r.finished.isNotEmpty()) { publish(); readBack(r.finished) }
         for (f in r.failed) progress.getOrPut(f.id) { MutableStateFlow(f.progress) }
         if (r.failed.isNotEmpty()) main.post { refreshMarks() }
         if (!r.unfinished && r.lost.isEmpty()) { resumed = true; return }
@@ -634,7 +678,8 @@ class Downloads(
             DownloadService.start(context, DownloadWorker::class.java)
             for (id in ids) name(id)?.let(manager::removeDownload)
         }.onFailure { Log.w(TAG, "could not remove ${ids.size} downloads", it) }
-        for (id in ids) settle(id, false)
+        val h = DownloadsJni.h
+        for (id in ids) settle(h, id, false)
     }
 
     /** Stops downloads that have not finished and forgets them. */
@@ -673,7 +718,9 @@ class Downloads(
         // The facts and the bar are the core's, the words these; asked once a second, it says whether the
         // facts changed, and a notification whose words and bar did not is handed back as it was rather
         // than built again.
-        when (NoticeChange.entries[DownloadsJni.notice(DownloadsJni.h, downloads.size, notMetRequirements, SystemClock.elapsedRealtime())]) {
+        // Another profile's downloads wait for it ([switching]): neither counted nor stopped here.
+        val listed = downloads.count { it.stopReason != STOP_PROFILE_AWAY }
+        when (NoticeChange.entries[DownloadsJni.notice(DownloadsJni.h, listed, notMetRequirements, SystemClock.elapsedRealtime())]) {
             NoticeChange.SAME -> lastProgress?.let { return it }
             NoticeChange.CHANGED -> {}
             // The bytes are in and saved songs are still processing: the service stays for them, and says so.
@@ -900,10 +947,10 @@ class Downloads(
      * Reports each downloader's chunks to the core against a slot of its own - three numbers a chunk,
      * nothing looked up or allocated - and passes on only the progress the core says is worth drawing.
      */
-    private inner class TrackedDownloaders(private val inner: DownloaderFactory) : DownloaderFactory {
+    private inner class TrackedDownloaders : DownloaderFactory {
         override fun createDownloader(request: DownloadRequest): Downloader {
-            val downloader = inner.createDownloader(request)
-            // Another profile's download, left in media3's queue: it runs, and nothing here follows it.
+            val downloader = downloaders(downloadOwner(request.id)).createDownloader(request)
+            // Another profile's download, not yet stopped for it ([claim]): its requests are refused, and nothing here follows it.
             val id = request.key ?: return downloader
             val flow = progressOf(id)
             return object : Downloader {
@@ -940,6 +987,8 @@ class Downloads(
 
     companion object {
         internal const val TAG = "noridl"
+        /** media3's stop reason for a download whose profile is not in use ([switching]). */
+        internal const val STOP_PROFILE_AWAY = 1
         /** How long a batch's result stays when nothing failed; one that failed stays until tapped. */
         private const val RESULT_TIMEOUT_MS = 8_000L
     }
@@ -1212,4 +1261,17 @@ class DownloadWorker : DownloadService(DOWNLOAD_NOTIFICATION, 1000L, CHANNEL, an
  * The song a media3 download request is for, as the profile in use keys it: the request's id is the name
  * its row saves it under ([DownloadsJni.named]). Null for another profile's download.
  */
-private val DownloadRequest.key: ItemKey? get() = DownloadsJni.named(DownloadsJni.h, id)?.let { itemKeysOf(listOf(it)).single() }
+private val DownloadRequest.key: ItemKey? get() = keyIn(DownloadsJni.h)
+
+/** [key] as the downloads behind handle [h] key it. */
+private fun DownloadRequest.keyIn(h: Long): ItemKey? = DownloadsJni.named(h, id)?.let { itemKeysOf(listOf(it)).single() }
+
+/**
+ * The stop reason media3 gives a download with [stopReason] now, the profile in use holding it ([claimed]) or
+ * not; null when it keeps its own.
+ */
+internal fun stopReasonFor(stopReason: Int, claimed: Boolean): Int? = when {
+    claimed && stopReason == Downloads.STOP_PROFILE_AWAY -> Download.STOP_REASON_NONE
+    !claimed && stopReason == Download.STOP_REASON_NONE -> Downloads.STOP_PROFILE_AWAY
+    else -> null
+}

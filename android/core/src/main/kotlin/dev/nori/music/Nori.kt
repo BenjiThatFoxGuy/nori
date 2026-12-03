@@ -339,6 +339,8 @@ class Nori private constructor(private val context: Context) {
      * switched away from is left: the jam is told, and the profile goes.
      */
     fun activate(profile: SavedServer) {
+        // Each profile's downloads run only while it is in use, through its own connections.
+        downloads.switching()
         val leftJam = settings.value.server?.takeIf { dev.nori.music.ffi.remote.isGuestKey(it.apiKey) && it.id != profile.id }
         if (leftJam != null) remotes.leave()
         // The playback service saves the queue it plays to the profile it was, and takes up this one's.
@@ -416,7 +418,7 @@ class Nori private constructor(private val context: Context) {
     fun removeServer(id: String) {
         val before = settings.value.serverList()
         val wasActive = before.activeServerId == id
-        if (wasActive) synchronized(lock) { opened = null; _unopened.value = null }
+        if (wasActive) { downloads.switching(); synchronized(lock) { opened = null; _unopened.value = null } }
         // Which one takes over when the one in use goes is the core's (`settings::servers_remove`).
         settings.update { p -> p.withServers(dev.nori.music.ffi.settings.serversRemoved(p.serverList(), id)) }
         // Its rows in the app's database; a whole library is a lot of rows, so not on this thread.
