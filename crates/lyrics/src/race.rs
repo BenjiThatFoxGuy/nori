@@ -1224,6 +1224,23 @@ mod tests {
         }
     }
 
+    /// A network so slow that a service's time runs out between its requests rests it no more than a
+    /// timeout does: the song is asked again at the next lookup.
+    #[test]
+    fn a_slow_network_rests_no_service() {
+        let (web, cache) = (Web::default(), Kept::default());
+        web.answer("https://lrclib.net/api/get", 404, "");
+        web.answer("https://lrclib.net/api/search", 200, "[]");
+        *web.takes.lock() = Duration::from_millis(4_300);
+        let (memory, l) = (web.memory(), asked(&[LyricsService::Lrclib]));
+        let s = Song { title: "Slow".into(), ..song() };
+        run_remembering(&web, &cache, &s, (false, false), &l, &memory);
+        let first = web.asked().len();
+        assert!(cache.0.lock().is_empty(), "no time left for the search: no answer");
+        run_remembering(&web, &cache, &s, (false, false), &l, &memory);
+        assert!(web.asked().len() > first, "asked again at the next lookup");
+    }
+
     #[test]
     fn asking() {
         let (web, cache) = (Web::default(), Kept::default());
