@@ -2149,6 +2149,25 @@ mod tests {
         let es: serde_json::Value = serde_json::from_str(include_str!("../../../i18n/es.json")).unwrap();
         // The English the catalog turns into other words: names it keeps (AutoMix, nori) are no sign.
         let english: std::collections::HashSet<&str> = es["strings"].as_object().unwrap().iter().filter(|(en, tr)| tr.as_str() != Some(en.as_str()) && en.chars().filter(|c| c.is_alphabetic()).count() > 2).map(|(en, _)| en.as_str()).collect();
+        // Every word the Spanish catalog uses: a drawn word outside it is a literal no entry translates.
+        fn walk(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+            match v {
+                serde_json::Value::String(s) => out.extend(s.split(|c: char| !c.is_alphabetic()).map(str::to_lowercase)),
+                serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+                serde_json::Value::Object(o) => o.values().for_each(|v| walk(v, out)),
+                _ => {}
+            }
+        }
+        let mut spanish = std::collections::HashSet::new();
+        walk(&es, &mut spanish);
+        // Names no language changes.
+        let names = ["nori"];
+        let bare = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_alphabetic())
+                .filter(|w| w.len() > 2 && w.chars().all(|c| c.is_ascii_alphabetic()) && !spanish.contains(&w.to_lowercase()) && !names.iter().any(|n| n.eq_ignore_ascii_case(w)))
+                .map(str::to_string)
+                .collect()
+        };
         crate::i18n_gen::set_language("es");
         slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
             i_slint_backend_testing::TestingBackendOptions { mock_time: true, renderer_name: Some("skia-software".into()), ..Default::default() },
@@ -2175,9 +2194,11 @@ mod tests {
             let found = [ElementQuery::from_root(&ui), ElementQuery::from_root(&top), ElementQuery::from_root(&bar)].into_iter().flat_map(|q| q.match_descendants().match_accessible_role(AccessibleRole::Text).find_all());
             for t in found {
                 let shown = t.computed_opacity() > 0.0 && t.size().width > 0.0;
-                if let Some(text) = t.accessible_label().filter(|l| shown && english.contains(l.trim())) {
+                let Some(text) = t.accessible_label().filter(|_| shown) else { continue };
+                if english.contains(text.trim()) {
                     left.push(format!("{what}: {text}"));
                 }
+                left.extend(bare(&text).into_iter().map(|w| format!("{what}: {w} (in no catalog entry, in “{text}”)")));
             }
         };
         for v in views {

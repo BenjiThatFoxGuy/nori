@@ -5077,6 +5077,38 @@ fn english_words() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Every word the Spanish catalog uses, in lower case: a drawn word outside it is a literal no catalog
+/// entry translates.
+fn spanish_words() -> std::collections::HashSet<String> {
+    fn walk(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+        match v {
+            serde_json::Value::String(s) => out.extend(s.split(|c: char| !c.is_alphabetic()).map(str::to_lowercase)),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let es: serde_json::Value = serde_json::from_str(include_str!("../../../i18n/es.json")).unwrap();
+    let mut out = std::collections::HashSet::new();
+    walk(&es, &mut out);
+    out
+}
+
+/// The words on a drawn screen no Spanish entry has: plain-letter words of three letters or more, not one
+/// of `names` (the test's own data, key names, names no language changes), and not the start or the end
+/// of a Spanish word (one the layout cut).
+fn bare_on(screen: &str, spanish: &std::collections::HashSet<String>, names: &[&str]) -> Vec<String> {
+    screen
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.len() > 2 && w.chars().all(|c| c.is_ascii_alphabetic()) && !names.contains(w))
+        .filter(|w| {
+            let w = w.to_lowercase();
+            !spanish.iter().any(|s| s.starts_with(&w) || s.ends_with(&w))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 /// The English left on a drawn screen: a part of a line between wide gaps or `·` that is an English word,
 /// or an English sentence (of three words or more) anywhere.
 fn english_on(screen: &str, words: &[(String, String)]) -> Vec<String> {
@@ -5104,6 +5136,9 @@ fn english_on(screen: &str, words: &[(String, String)]) -> Vec<String> {
 fn screens_in_spanish() {
     crate::i18n_gen::set_language("es");
     let words = english_words();
+    let spanish = spanish_words();
+    // The test's own data, key names, and names no language changes.
+    let names = ["Kestrel", "Kept", "Ana", "Lux", "Lumen", "Mine", "Theirs", "Someone", "ann", "bob", "pgup", "pgdn", "shift", "space", "delete", "nori"];
     let mut a = app();
     a.rules.sections.extend([nori_core::browse::LibrarySection::History, nori_core::browse::LibrarySection::Downloads]);
     let mut left = Vec::new();
@@ -5111,6 +5146,7 @@ fn screens_in_spanish() {
         let s = draw(a, 120, 40);
         dump(&format!("es-{name}"), &s);
         left.extend(english_on(&s, &words).into_iter().map(|w| format!("{name}: {w}")));
+        left.extend(bare_on(&s, &spanish, &names).into_iter().map(|w| format!("{name}: {w} (in no catalog entry)")));
     };
     for view in [View::Home, View::Artists, View::Genres, View::Favorites, View::History, View::Stats, View::Downloads, View::Equalizer, View::Settings, View::Search, View::Support] {
         a.go(view);
@@ -5146,6 +5182,7 @@ fn screens_in_spanish() {
         }
         look(&mut a, &format!("help-{page}"));
     }
+    left.sort();
     left.dedup();
     assert!(left.is_empty(), "English on Spanish screens:\n{}", left.join("\n"));
 }
