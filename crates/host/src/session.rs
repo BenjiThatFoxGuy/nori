@@ -806,8 +806,10 @@ impl Handle {
     }
 
     /// Plays `songs` from `start` (with `shuffle`, from wherever shuffle starts), on the device playing.
-    /// Provider songs are dropped unless picked: the server downloads whatever is requested. `from` is the
-    /// page the songs are the list of (`playlist_set`).
+    /// A whole container the user asked for (album, playlist, artist, mix) keeps all its songs,
+    /// providers included: the server downloads them as they play. Anything else trims provider
+    /// songs off the queue unless one was picked, since queuing the list would ask the server for
+    /// every provider track in it. `from` is the page the songs are the list of (`playlist_set`).
     pub fn play(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>) {
         self.play_kept(songs, start, shuffle, from, false);
     }
@@ -1914,9 +1916,28 @@ impl Handle {
     /// device while it is another one.
     fn play_kept(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>, keep: bool) {
         let picked = songs.get(start).map(|s| s.id.clone());
-        let songs: Vec<Song> = match from.as_ref().map(|o| o.kind) {
-            Some(nori_core::OriginKind::Search) => songs.into_iter().nth(start).into_iter().collect(),
-            _ => songs.into_iter().filter(|s| !s.is_provider() || Some(&s.id) == picked.as_ref()).collect(),
+        let whole = matches!(
+            from.as_ref().map(|o| o.kind),
+            Some(
+                nori_core::OriginKind::Album
+                    | nori_core::OriginKind::Artist
+                    | nori_core::OriginKind::Playlist
+                    | nori_core::OriginKind::Mix
+            )
+        );
+        let songs: Vec<Song> = if whole {
+            // Played whole: the user asked for the container, provider songs and all.
+            songs
+        } else if let Some(nori_core::OriginKind::Search) = from.as_ref().map(|o| o.kind) {
+            // Search results are no album: the song picked from them plays alone.
+            songs.into_iter().nth(start).into_iter().collect()
+        } else {
+            // Anything else trims provider songs off: the server downloads whatever is requested,
+            // so queuing the list must not ask it for every provider track in it.
+            songs
+                .into_iter()
+                .filter(|s| !s.is_provider() || Some(&s.id) == picked.as_ref())
+                .collect()
         };
         if songs.is_empty() {
             return;
@@ -2411,6 +2432,37 @@ mod tests {
         assert_eq!(ids(), (vec![nori_core::ItemKey::own("b")], Some(0)));
         s.keep_playing(found, 2, search());
         assert_eq!(ids(), (vec![nori_core::ItemKey::own("c")], Some(0)));
+        s.close();
+    }
+
+    /// An album played whole keeps every provider song: play does not trim them,
+    /// so the queue has the whole album and octo-fiesta downloads each track as it comes up.
+    #[test]
+    fn a_provider_album_plays_whole() {
+        let dir = nori_testdir::TempDir::new("host-provider-album-play");
+        let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
+        let profile = SavedServer { id: "own".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
+        let s = Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let album = PageOrigin::new(nori_core::OriginKind::Album, "ext-album");
+        let songs: Vec<Song> = ["ext-a", "ext-b", "ext-c"].map(|id| Song { id: id.into(), ..Default::default() }).into();
+        let ids = || queue.playlist(|p| (p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>(), p.current()));
+        s.play(songs.clone(), 0, false, Some(album.clone()));
+        assert_eq!(ids(), (vec!["ext-a".to_string(), "ext-b".into(), "ext-c".into()], Some(0)));
+        s.close();
+    }
+
+    /// A list that is not a whole container still trims provider songs off unless one was picked:
+    /// only the picked one plays, and the server is not asked for the rest.
+    #[test]
+    fn a_provider_song_in_a_list_plays_alone() {
+        let dir = nori_testdir::TempDir::new("host-provider-list-play");
+        let queue = Arc::new(nori_core::queue::Session::new(nori_core::settings_store::Settings::new()));
+        let profile = SavedServer { id: "own".into(), url: "http://own".into(), user: "ann".into(), ..Default::default() };
+        let s = Session::open(Open { offline: true, ..test_open(queue.clone(), dir.path(), profile, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let songs: Vec<Song> = ["ext-a", "b", "ext-c"].map(|id| Song { id: id.into(), ..Default::default() }).into();
+        let ids = || queue.playlist(|p| (p.ids().iter().map(|k| k.id.clone()).collect::<Vec<_>>(), p.current()));
+        s.play(songs.clone(), 1, false, None);
+        assert_eq!(ids(), (vec!["b".to_string()], Some(0)));
         s.close();
     }
 
