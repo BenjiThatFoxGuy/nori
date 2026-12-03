@@ -550,7 +550,9 @@ In a browser it is a blob address of the picture. `.m3u` files are playlists, re
 
 Android lists only music, as the music permission lets it read nothing else. MediaStore reads the rest
 itself. An album with no picture of its own takes MediaStore's (`Files::album_art`), which comes from its
-folder (`cover.jpg`, `folder.jpg`) where the files hold none. The app keeps it under `local-covers/`.
+folder (`cover.jpg`, `folder.jpg`) where the files hold none. The app keeps it under `local-covers/`,
+written whole. A picture the app fails to keep (a full disk) leaves its album without one: the sync goes
+on, counts it (`IngestStats::pictures_failed`), and the next sync asks again.
 MediaStore's playlists are the `.m3u` files in the music folders (`Files::playlists`). Other players ask for
 more to read folder pictures: foobar2000 asks for `READ_MEDIA_IMAGES`, and Auxio reads folders the user
 grants through the system's picker.

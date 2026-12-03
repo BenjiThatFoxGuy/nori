@@ -110,12 +110,13 @@ class PluginBluetooth(private val context: Context, private val plugins: () -> P
         }
     }
 
+    /** None while the permission is not granted, or was taken back while they were read. */
     override fun connected(): List<BtDevice> {
         if (!granted()) return emptyList()
         val seen = LinkedHashMap<String, BluetoothDevice>()
         runCatching { manager?.getConnectedDevices(BluetoothProfile.GATT).orEmpty() }.getOrDefault(emptyList()).forEach { seen[it.address] = it }
         proxies.values.forEach { p -> runCatching { p.connectedDevices }.getOrDefault(emptyList()).forEach { seen[it.address] = it } }
-        return seen.values.map(::device)
+        return try { seen.values.map(::device) } catch (e: SecurityException) { emptyList() }
     }
 
     private fun remote(address: String): BluetoothDevice {

@@ -46,6 +46,14 @@ impl std::fmt::Display for BtFailure {
 
 impl std::error::Error for BtFailure {}
 
+/// What the platform threw (a permission taken back, a bad argument) is that call's failure.
+#[cfg(feature = "ffi")]
+impl From<uniffi::UnexpectedUniFFICallbackError> for BtFailure {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        BtFailure::Failed { detail: e.reason }
+    }
+}
+
 /// The platform's Bluetooth. A link is a channel the host numbered; what comes on it the platform
 /// hands to [`crate::Plugins::bluetooth_heard`], and a link it loses to [`crate::Plugins::bluetooth_lost`].
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
