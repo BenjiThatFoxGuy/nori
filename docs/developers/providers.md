@@ -534,7 +534,9 @@ files, so pages and playback go on.
 
 ### A song's identity
 
-A song is its row in `local_files` (`local-<row>`), not its path. A file that moved or was renamed is
+A song is its row in `local_files` (`local-<row>`), not its path. A row is never given twice: the scan
+numbers new rows past the highest the profile ever had (`local_rows` in `kv`), so plays and saved queues
+of a deleted file never name another. A file that moved or was renamed is
 known again by its fingerprint. The fingerprint hashes the audio packets, never the tags, so a file moved
 and retagged at once is still the same song. Its plays, its seal and its AutoMix measurements stay. Two
 copies of one recording are two songs. A file whose audio changed in a new place is a new song.
