@@ -17,7 +17,7 @@ permissions:
   contents: read
   packages: write
 env:
-  IMAGE: ghcr.io/${{ tolower(github.repository_owner) }}/nori-web
+  IMAGE: ghcr.io/benjithfoxguy/nori-web
   # The Support page's service, compiled into the client (docs/developers/support.md).
   NORI_SUPPORT_URL: ${{ vars.NORI_SUPPORT_URL }}
   NORI_STRIPE_KEY: ${{ vars.NORI_STRIPE_KEY }}
