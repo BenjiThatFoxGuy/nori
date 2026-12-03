@@ -2156,7 +2156,6 @@ mod tests {
         assert_eq!(t.slots[slot as usize].as_ref().map(|s| s.bytes), Some(0));
     }
 
-    /// A tracker knowing `ids` weigh `size` each (0 unknown).
     #[test]
     fn a_download_name_says_its_profile() {
         assert_eq!(download_owner(&download_name("song", "p1")).as_deref(), Some("p1"));
@@ -2180,6 +2179,7 @@ mod tests {
         assert!(queued.is_empty() && finished.is_empty());
     }
 
+    /// A tracker knowing `ids` weigh `size` each (0 unknown).
     fn tracker(ids: &[&str], size: i64) -> Tracker {
         let mut t = Tracker::default();
         for id in ids {
