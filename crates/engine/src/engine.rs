@@ -925,6 +925,8 @@ struct OffloadRecord {
 struct Told {
     /// The song, by index and id (a new queue can put another song at the same index).
     heard: Option<(usize, ItemKey)>,
+    /// [`Worker::taken`] when the queue last changed.
+    edited: u64,
     loops: u32,
     stalled: bool,
     /// Since when (engine ms) a stall has gone on, and whether it was logged ([`Worker::say_waits`]).
@@ -1108,6 +1110,8 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     restarted: Option<ItemKey>,
     /// A jump under way: a panic during it restarts there.
     jumping: Option<(usize, i64)>,
+    /// Jumps taken ([`Worker::jump_with`]), the engine's own too.
+    taken: u64,
     /// Why the song plays on the CPU, in words: kept to compare with the status's without allocating.
     why: String,
     /// Another device's playback followed, and its speed and pitch.
@@ -1162,6 +1166,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             stall: None,
             restarted: None,
             jumping: None,
+            taken: 0,
             why: String::new(),
             following: None,
             card: Card::Own,
@@ -1393,6 +1398,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
 
     /// [`Worker::jump`], the song's server waited for as `patience` says.
     fn jump_with(&mut self, i: usize, ms: i64, patience: Patience) {
+        self.taken += 1;
         self.jumping = Some((i, ms));
         (self.h.probe, self.h.at_end, self.h.takeover) = (None, None, None);
         if self.offload_wanted() {
@@ -2281,6 +2287,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// The queue changed: the song heard follows its entry, and the offload path finds its songs again,
     /// restarting where the ear is when a song it already wrote no longer follows.
     fn follow_queue(&mut self) {
+        self.told.edited = self.taken;
         let old = std::mem::replace(&mut self.seqs, self.p.queue.read(|q| q.seqs().to_vec()));
         if let Some((i, _)) = self.told.heard.as_mut() {
             if let Some(k) = old.get(*i).and_then(|s| self.seqs.iter().position(|n| n == s)) {
@@ -3032,13 +3039,14 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
     }
 
-    /// Whether song `i` (with `id`) is another than the one last reported. With no jump pending, a new
-    /// queue can put another song at the same index.
+    /// Whether song `i` (with `id`) is another than the one last reported. A new queue can put another
+    /// song at the same index: it is that song once a jump was taken since, not while the one heard plays
+    /// on (a queue about to be left with a jump, or one whose song left it).
     fn other(&self, i: usize, id: Option<&ItemKey>) -> bool {
         match &self.told.heard {
             Some((h, heard_id)) if *h == i => match id {
                 Some(id) => id != heard_id,
-                None => self.dip.as_ref().is_none_or(|d| !d.then.iter().any(Switched::jumps)) && self.p.queue.read(|q| q.ids().get(i).is_none_or(|s| s != heard_id)),
+                None => self.taken != self.told.edited && self.p.queue.read(|q| q.ids().get(i).is_none_or(|s| s != heard_id)),
             },
             _ => true,
         }

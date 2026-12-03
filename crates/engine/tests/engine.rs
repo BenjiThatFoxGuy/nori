@@ -1379,7 +1379,8 @@ fn a_pause_says_the_place_heard() {
     assert!(said.is_some_and(|ms| (ms - stopped).abs() < 300), "said paused at {said:?} ms, stopped at {stopped} ms");
 }
 
-/// A new queue started at the same index says its song, playing and paused.
+/// A new queue started at the same index says its song with the jump to it, playing and paused, the
+/// edit taken in a turn before the jump.
 #[test]
 fn new_queue_at_same_index_says_song() {
     for paused in [false, true] {
@@ -1396,11 +1397,10 @@ fn new_queue_at_same_index_says_song() {
         let from = rig.events.lock().len();
         rig.queue.lock().set(vec![ItemKey::own("b"), ItemKey::own("c")], Some(0), false, 0);
         rig.engine.queue_changed();
+        rig.time.clock.settle();
         let jump = rig.engine.go_to(0, 0);
-        // The song may be said in a turn of its own, before the jump is taken; the jump then lands on it.
-        let said = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { index: 0, id, .. } if id.id == "b"));
-        let landed = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Position { index: 0, jumps, .. } if *jumps >= jump));
-        assert!(rig.wait_for(5, |r| said(r) && landed(r)), "paused {paused}: {:?}", &rig.events.lock()[from..]);
+        let said = |r: &Rig| r.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { index: 0, id, jumps, .. } if id.id == "b" && *jumps >= jump));
+        assert!(rig.wait_for(5, said), "paused {paused}: {:?}", &rig.events.lock()[from..]);
         assert_eq!(rig.engine.status().id.map(|k| k.id).as_deref(), Some("b"), "paused {paused}");
         rig.engine.play();
         rig.run(2_000);
@@ -1408,6 +1408,28 @@ fn new_queue_at_same_index_says_song() {
         assert_eq!(songs, 1, "said once, paused {paused}: {:?}", &rig.events.lock()[from..]);
         rig.engine.stop();
     }
+}
+
+/// A new queue started at another index says only the song it starts with, the edit taken in a turn
+/// before the start.
+#[test]
+fn new_queue_says_only_its_first_song() {
+    let (a, b, c) = (music(30.0, 61), music(20.0, 62), music(20.0, 63));
+    let rig = Rig::new(&[("a", &a), ("b", &b), ("c", &c)], prefs_off(), Settings::default());
+    rig.queue.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
+    rig.engine.queue_changed();
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
+    let from = rig.events.lock().len();
+    rig.queue.lock().set(vec![ItemKey::own("b"), ItemKey::own("c")], Some(1), false, 0);
+    rig.engine.queue_changed();
+    rig.time.clock.settle();
+    rig.engine.play_at(1, 0);
+    let said = |r: &Rig| r.events.lock()[from..].iter().filter_map(|e| if let Event::Song { index, id, .. } = e { Some((*index, id.id.clone())) } else { None }).collect::<Vec<_>>();
+    assert!(rig.wait_for(5, |r| !said(r).is_empty()));
+    rig.run(2_000);
+    assert_eq!(said(&rig), [(1, "c".to_string())]);
+    rig.engine.stop();
 }
 
 /// A song chosen during a pause fade is the one play brings.
