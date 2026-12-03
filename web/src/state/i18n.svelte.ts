@@ -78,12 +78,13 @@ export function t(en: string): string {
   return i18n.dict[en] ?? en;
 }
 
-/** Translates a formatted string with `%1$s` / `%s` / `%d` placeholders. */
+/** Translates a formatted string with `%1$s` / `%1$d` / `%1$+d` (its argument signed already) / `%s` / `%d`
+ * placeholders. */
 export function tf(en: string, ...args: (string | number)[]): string {
   let out = t(en);
   args.forEach((arg, idx) => {
     const s = String(arg);
-    out = out.replaceAll(`%${idx + 1}$s`, s).replaceAll(`%${idx + 1}$d`, s);
+    out = out.replaceAll(`%${idx + 1}$s`, s).replaceAll(`%${idx + 1}$d`, s).replaceAll(`%${idx + 1}$+d`, s);
   });
   for (const arg of args) {
     const s = String(arg);
