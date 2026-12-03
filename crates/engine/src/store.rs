@@ -436,9 +436,15 @@ impl Store {
             let mut h = self.held.lock();
             // Count first, so the new entry is counted once.
             self.count(&mut h);
-            if fs::rename(part, self.stream_path(key)).is_err() {
+            let entry = self.stream_path(key);
+            // A whole entry written again (the fetching ahead finished it first) is replaced, not added to.
+            let replaced = fs::metadata(&entry).map_or(0, |m| m.len());
+            if fs::rename(part, &entry).is_err() {
                 let _ = fs::remove_file(part);
                 return false;
+            }
+            if let Some(b) = h.bytes.as_mut() {
+                *b = b.saturating_sub(replaced);
             }
             self.order.lock().touch(key);
             self.trim(&mut h, len);
@@ -664,6 +670,18 @@ mod tests {
         drop(w);
         assert!(!s.writing("b:0"));
         assert!(fs::read_dir(s.dir.join(STREAM)).unwrap().count() == 1, "an entry let go leaves nothing behind");
+    }
+
+    /// A song written again over its whole entry (the fetching ahead finished it as the player began its
+    /// own copy) is counted once: no other song goes for it.
+    #[test]
+    fn an_entry_written_again_is_counted_once() {
+        let d = dir("store-again");
+        let s = Store::open(d.path(), 300).unwrap();
+        for key in ["a:0", "b:0", "a:0", "c:0"] {
+            put(&s, key, 100);
+        }
+        assert!(s.peek("b:0").is_some(), "three songs fit");
     }
 
     #[test]
