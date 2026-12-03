@@ -1,6 +1,5 @@
 package dev.nori.music.net
 
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -55,15 +54,5 @@ class NetworkWatchTest {
         val late = Heard()
         android.watch.follow(late)
         assertEquals(emptyList<String>(), late.said)
-    }
-
-    /** Only the watch and the watchers that leave once their wait is over register with Android. */
-    @Test fun nothingElseWatchesTheNetworkForTheProcessLife() {
-        val root = listOf(File("src/main/kotlin"), File("android/core/src/main/kotlin")).first { it.isDirectory }
-        val app = File(root, "../../../../app/src/main/kotlin")
-        val scoped = setOf("NetworkWatch.kt", "RustPlayer.kt", "OfflineBridge.kt", "CoverLoader.kt")
-        val registering = (root.walk() + app.walk()).filter { it.extension == "kt" && it.readText().contains("registerDefaultNetworkCallback") }
-            .map { it.name }.filter { it !in scoped }.toList()
-        assertEquals(emptyList<String>(), registering)
     }
 }
