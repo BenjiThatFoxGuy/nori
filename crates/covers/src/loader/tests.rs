@@ -650,6 +650,50 @@ fn panic_fails_only_that_cover() {
     drop(loader);
 }
 
+/// A picture whose second copy panics: the first is the memory cache's, the second the first waiter's.
+struct Brittle(Arc<AtomicUsize>);
+
+impl Clone for Brittle {
+    fn clone(&self) -> Brittle {
+        assert!(self.0.fetch_add(1, Ordering::SeqCst) != 1, "a picture's bug");
+        Brittle(self.0.clone())
+    }
+}
+
+/// Paints [`Brittle`] pictures sharing one count of copies.
+struct Brittles(Arc<AtomicUsize>);
+
+impl Paint for Brittles {
+    type Picture = Brittle;
+
+    fn paint(&self, _: &mut Decoder, _: &[u8], _: u32, _: u32) -> Result<Brittle, DecodeError> {
+        Ok(Brittle(self.0.clone()))
+    }
+
+    fn bytes(_: &Brittle) -> usize {
+        0
+    }
+}
+
+#[test]
+fn a_picture_that_panics_as_it_is_handed_out_fails_only_its_waiter() {
+    let server = Server::new(200);
+    server.hold();
+    let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(None, 1) }, CoverNet::over(server.clone()), Brittles(Arc::default()));
+    let (tx, rx) = mpsc::channel();
+    let ask = |url: &str| {
+        let tx = tx.clone();
+        loader.request(url, 8, 8, move |r| tx.send(r.map(drop)).unwrap())
+    };
+    let _waiters = [ask(PHOTO), ask(PHOTO)];
+    server.release();
+    let got: Vec<_> = (0..2).map(|_| rx.recv_timeout(STUCK).expect("every waiter answered")).collect();
+    assert_eq!(got, [Err(Error::Panicked("a picture's bug".into())), Ok(())]);
+    // The one worker goes on to the next cover.
+    let _next = ask("http://s/next");
+    assert_eq!(rx.recv_timeout(STUCK), Ok(Ok(())));
+}
+
 /// Painter counting live worker threads (via a thread-local guard) and `rest` calls; a paint waits while
 /// held: every one, or those at one width.
 struct Threads {
