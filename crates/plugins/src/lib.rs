@@ -211,7 +211,8 @@ pub struct Plugins {
 }
 
 /// `lock` taken, for a lock held while a plugin is compiled or started (the workers, the stages, the
-/// preparation): a panic there comes before the value is set, so a poisoned lock's value is whole.
+/// preparation) or while the client is called (a throw on its platform is a panic here): a panic
+/// there comes before the value is set, so a poisoned lock's value is whole.
 pub(crate) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
