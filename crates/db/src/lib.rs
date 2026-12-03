@@ -623,7 +623,7 @@ mod tests {
             self.moved.notify_all();
         }
 
-        /// Waits until `done`, STUCK at most; whether it is.
+        /// Waits until `done`, STUCK at most; the steps then.
         fn until(&self, done: impl Fn(&Steps) -> bool) -> std::sync::MutexGuard<'_, Steps> {
             self.moved.wait_timeout_while(self.at.lock().unwrap(), nori_testdir::STUCK, |s| !done(s)).unwrap().0
         }
