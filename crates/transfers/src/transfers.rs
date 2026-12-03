@@ -1300,7 +1300,8 @@ impl Tracker {
 
     /// The downloads screen's lists: `pending` (newest first) split into active, queued and failed in queue
     /// order (oldest first), and this session's finished songs newest first, found in `pending` or `done`
-    /// so a just-finished song shows before the index catches up.
+    /// so a just-finished song shows before the index catches up. Each song is listed once, by its key, in
+    /// the first list that has it: one saved as `pending` was read may be in `done` too.
     pub fn sections<T: Clone>(&self, pending: &[T], done: &[T], id: impl Fn(&T) -> ItemKey) -> [Vec<T>; 4] {
         sections(pending, done, &self.marks, id)
     }
@@ -1330,9 +1331,9 @@ fn sections<T: Clone>(pending: &[T], done: &[T], marks: &HashMap<ItemKey, (Phase
     }
     let mut finished: Vec<(i64, &T)> = pending.iter().chain(done).filter_map(|s| phase(s).filter(|m| m.0 == Phase::Done).map(|m| (m.1, s))).collect();
     finished.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let finished = finished.into_iter().map(|(_, s)| s.clone()).collect();
     let mut seen = HashSet::new();
-    let finished = finished.into_iter().filter(|(_, s)| seen.insert(id(s))).map(|(_, s)| s.clone()).collect();
-    [active, queued, failed, finished]
+    [active, queued, failed, finished].map(|list| list.into_iter().filter(|s| seen.insert(id(s))).collect())
 }
 
 /// How a download's file is named in the platform's store.
@@ -2149,6 +2150,23 @@ mod tests {
     }
 
     /// A tracker knowing `ids` weigh `size` each (0 unknown).
+    #[test]
+    fn sections_list_each_song_once_by_its_key() {
+        let own = ItemKey::own("x");
+        let member = ItemKey { source: Some("m2".into()), id: "x".into() };
+        let saved = ItemKey::own("saved");
+        let marks = HashMap::from([
+            (own.clone(), (Phase::Downloading, 0)),
+            (member.clone(), (Phase::Failed(None), 0)),
+            (saved.clone(), (Phase::processing([true, false, false]), 0)),
+        ]);
+        let pending = [saved.clone(), member.clone(), own.clone()];
+        let [active, queued, failed, finished] = sections(&pending, std::slice::from_ref(&saved), &marks, ItemKey::clone);
+        assert_eq!(active, [saved, own], "a song saved as the lists were read shows once");
+        assert_eq!(failed, [member], "another source's song of the same id has its own row");
+        assert!(queued.is_empty() && finished.is_empty());
+    }
+
     fn tracker(ids: &[&str], size: i64) -> Tracker {
         let mut t = Tracker::default();
         for id in ids {
