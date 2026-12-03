@@ -13,7 +13,7 @@
   import { folder } from "../state/folder.svelte";
   import { refreshLanguage } from "../state/i18n.svelte";
   import { remote } from "../state/remote.svelte";
-  import { route, href } from "../state/route.svelte";
+  import { route, href, startOver } from "../state/route.svelte";
   import { refreshTheme, worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
   import type { GroupMembers, Member, MusicFolderSwitch, Profile, ProfileIcon, Profiles, SettingRow, SettingsSection } from "../state/types";
@@ -113,6 +113,7 @@
     remote.switched();
     ui.profilesRev++;
     void folder.opened();
+    startOver();
   }
   async function open(p: Profile) {
     if (await ui.opening(() => ask("profile_open", p.id))) opened();
