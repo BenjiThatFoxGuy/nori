@@ -273,17 +273,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /** The song shown: the one heard, or the one a seek asked for while paused (which the engine holds). */
     private var current = 0
-    /** A song the engine was sent to, whose song event is that jump, not a song ending. */
-    private var expecting = -1
-    /**
-     * The number of the last jump the engine was sent. A song event said before the engine made it is
-     * from the place already left: pressed quickly, next went 1, 2 and the engine's word that 1 was heard
-     * (said as it got there, taken here after the second press) put the page back on 1, and then on 2
-     * again as a song ending by itself - two changes more than were asked for.
-     */
-    private var sent = 0L
-    /** The number of the last jump the engine said it landed (its position event). */
-    private var landed = 0L
+    private val arrivals = Arrivals()
     private var prepared = false
     private var want = Want.PAUSED
     private var whyPlayWhenReady = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
@@ -432,9 +422,9 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
     val placeRuns: Boolean get() = RustPlayerJni.placeRuns(h)
 
     /** Jumps sent to the engine so far: a seek asked after this reading is sent as a later one. */
-    val jumpsSent: Long get() = sent
+    val jumpsSent: Long get() = arrivals.sent
     /** Whether the engine has landed every jump sent to it. */
-    val landedAll: Boolean get() = landed >= sent
+    val landedAll: Boolean get() = arrivals.landed >= arrivals.sent
 
     /** What the engine holds, for the perf report (`perf_rust_memory`): see [RustPlayerJni.memory]. */
     fun memory(): List<Long> = LongArray(4).also { RustPlayerJni.memory(h, it) }.toList()
@@ -543,14 +533,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /** The engine goes to [index] at [ms], playing or paused as it is: paused, it holds the place until play. */
     private fun goTo(index: Int, ms: Long, skip: Boolean = false) {
-        if (index != current) expecting = index
         current = index
-        jumped(RustPlayerJni.goTo(h, index, ms, skip))
-    }
-
-    /** The engine was sent jump [n] (0: nothing was sent). */
-    private fun jumped(n: Long) {
-        if (n > 0) sent = n
+        arrivals.sent(RustPlayerJni.goTo(h, index, ms, skip))
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
@@ -653,9 +637,8 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
         // engine carries on with it, playing or paused, with no jump.
         if (items[at].isKept() && items[at].mediaId == was) { current = at; return done() }
         // Playing, the new list plays at once, as ExoPlayer's does; paused, the engine holds its start.
-        expecting = at
         current = at
-        jumped(RustPlayerJni.goTo(h, at, if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs, false))
+        arrivals.sent(RustPlayerJni.goTo(h, at, if (startPositionMs == C.TIME_UNSET) 0 else startPositionMs, false))
         if (audible()) start()
         return done()
     }
@@ -705,8 +688,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
             RustPlayerJni.pause(h)
         } else if (gone) {
             // The song playing went: the one after it plays (or waits, paused), as media3 moves on.
-            expecting = current
-            jumped(RustPlayerJni.goTo(h, current, 0, false))
+            arrivals.sent(RustPlayerJni.goTo(h, current, 0, false))
         }
         return done()
     }
@@ -776,7 +758,7 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
                 EVENT_LONG_PAUSE -> main.post { onLongPause?.invoke() }
                 EVENT_FOCUS -> onFocusHold(arg)
                 // The engine is where a jump or seek asked: the session says that place, not its own guess.
-                EVENT_LANDED -> { landed = RustPlayerJni.eventJumps(h); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
+                EVENT_LANDED -> { arrivals.landed(RustPlayerJni.eventJumps(h)); discontinuity = discontinuity.and(Discontinuity.PLACED); remoteChanged = true; PlaybackService.onLanded?.invoke() }
                 // Handed on after the batch: the bridge edits and seeks this player itself.
                 EVENT_BRIDGE -> main.post { if (onBridge?.invoke() != true) { stoppedByItself(); follow(); invalidateState() } }
                 // The output device's own sound is DeviceSound's, from Outputs: its name is not asked for,
@@ -877,20 +859,19 @@ class EnginePlayer(private val context: Context, private val nori: Nori) : Simpl
 
     /** [i]: where the song's entry is in the queue now (see `event`); -1 when an edit took it out. */
     private fun onSong(i: Int, jumps: Long) {
+        val said = arrivals.song(jumps)
         // Said before the engine made the last jump sent: the page is already where that jump goes.
-        if (jumps < sent || i !in items.indices) return
-        val asked = i == expecting
-        expecting = -1
+        if (said == Arrivals.Song.STALE || i !in items.indices) return
         if (i != current) announced = null
         current = i
-        if (asked) return
+        if (said == Arrivals.Song.JUMPED) return
         // A song ending into the next one.
         discontinuity = Discontinuity.MOVED
     }
 
     /** The song playing started again by itself (repeat one): a transition media3 reports as a repeat. */
     private fun onLoop(index: Int, jumps: Long) {
-        if (jumps < sent || index !in items.indices) return
+        if (jumps < arrivals.sent || index !in items.indices) return
         current = index
         loops++
         discontinuity = Discontinuity.MOVED
