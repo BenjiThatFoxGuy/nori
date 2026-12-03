@@ -1481,7 +1481,7 @@ pub const BROWSER_UNAVAILABLE: &str = "Couldn’t open the browser. Copy the lin
 pub fn no_sign_in_window(why: nori_sign_in_window::NoWindow) -> &'static str {
     match why {
         nori_sign_in_window::NoWindow::Unavailable => tr("The sign-in window could not open here. Paste cookies from a browser instead."),
-        nori_sign_in_window::NoWindow::ProxyUnsupported => tr("On macOS, a profile with a proxy signs in by pasting. Paste cookies from a browser instead."),
+        nori_sign_in_window::NoWindow::ProxyUnsupported => tr("The sign-in window can’t go through this profile’s proxy. Paste cookies from a browser instead."),
         nori_sign_in_window::NoWindow::NoTls => tr("The sign-in window can’t open secure pages here: install glib-networking. Paste cookies from a browser instead."),
     }
 }

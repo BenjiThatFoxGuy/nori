@@ -1703,7 +1703,7 @@ pub fn no_sign_in_window(why: crate::app::NoWindow) -> &'static str {
     match why {
         crate::app::NoWindow::Unavailable => tr("The sign-in window couldn't open here. Paste cookies from a browser instead."),
         #[cfg(feature = "sign-in-window")]
-        crate::app::NoWindow::ProxyUnsupported => tr("On macOS, a profile with a proxy signs in by pasting. Paste cookies from a browser instead."),
+        crate::app::NoWindow::ProxyUnsupported => tr("The sign-in window can’t go through this profile’s proxy. Paste cookies from a browser instead."),
         #[cfg(feature = "sign-in-window")]
         crate::app::NoWindow::NoTls => tr("The sign-in window can’t open secure pages here: install glib-networking. Paste cookies from a browser instead."),
     }
