@@ -1454,6 +1454,25 @@ mod tests {
         assert_eq!(ids(&got.songs), [("t1", Some("a"))], "asked: {:?}", a.asked());
     }
 
+    /// A refresh drops the pages a group's members keep for it: Home's shelves ask their servers again.
+    #[test]
+    fn a_refresh_drops_the_pages_members_keep() {
+        let (_dir, g, a, _b) = saved_group();
+        let albums = |names: &[&str]| {
+            let v: Vec<String> = names.iter().map(|n| format!(r#"{{"id":"{n}","name":"{n}","artist":"Ann"}}"#)).collect();
+            format!(r#"{{"subsonic-response":{{"status":"ok","albumList2":{{"album":[{}]}}}}}}"#, v.join(","))
+        };
+        let shown = || match block(g.cached_or_fetched_merged(Read::AlbumList { kind: crate::browse::AlbumSort::Newest, size: 10, offset: 0, genre: None })) {
+            Ok(Some(Page::Albums { v })) => v.into_iter().map(|a| a.name).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        a.answer(&albums(&["x-1"]));
+        assert_eq!(shown(), ["x-1"], "{:?}", a.asked());
+        a.answer(&albums(&["x-1", "x-2"]));
+        g.drop_cached(crate::browse::home_refresh_drops()).unwrap();
+        assert_eq!(shown(), ["x-1", "x-2"], "asked again: {:?}", a.asked());
+    }
+
     /// Download Library in a group queues the songs of its members' indexes, each from its member; a
     /// service's rows a page showed are no library.
     #[test]
