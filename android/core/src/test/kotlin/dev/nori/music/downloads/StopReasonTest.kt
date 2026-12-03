@@ -12,4 +12,8 @@ class StopReasonTest {
         val held = setOf("mine")
         assertEquals(listOf("mine" to Download.STOP_REASON_NONE, "theirs" to away), stopReasons(listOf("mine", "theirs"), held::contains))
     }
+
+    @Test fun everyDownloadWaitsWhileNoProfileIsOpen() {
+        assertEquals(listOf("mine" to away, "theirs" to away), stopReasons(listOf("mine", "theirs"), null))
+    }
 }

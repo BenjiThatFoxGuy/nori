@@ -284,13 +284,13 @@ class Downloads(
     }
 
     /**
-     * The downloads the profile open holds run, and any other profile's wait for it ([stopReasons]). Main
-     * thread, where media3 reports; media3 applies them after a stop sent before.
+     * The downloads the profile open holds run, and any other profile's wait for it, as all do while none is
+     * open ([stopReasons]). Main thread, where media3 reports; media3 applies them after a stop sent before.
      */
     private fun claim(m: DownloadManager) {
         val h = DownloadsJni.h
-        if (h == 0L) return
-        for ((name, reason) in stopReasons(m.currentDownloads.map { it.request.id }) { DownloadsJni.named(h, it) != null }) m.setStopReason(name, reason)
+        val holds = if (h == 0L) null else { name: String -> DownloadsJni.named(h, name) != null }
+        for ((name, reason) in stopReasons(m.currentDownloads.map { it.request.id }, holds)) m.setStopReason(name, reason)
     }
 
     /** How many songs download at once (the core's `transfers::DOWNLOADS_AT_ONCE`). */
@@ -1323,8 +1323,9 @@ private fun DownloadRequest.keyIn(h: Long): ItemKey? = DownloadsJni.named(h, id)
 
 /**
  * The stop reason of each download saved under [names]: none for one the profile open holds ([holds]),
- * [Downloads.STOP_PROFILE_AWAY] for another profile's. Each is said whatever media3's copy of it says: that
- * copy may not have caught up with a stop sent just before ([Downloads.switching]).
+ * [Downloads.STOP_PROFILE_AWAY] for another profile's, and for every one while no profile is open ([holds]
+ * null), so none fails for want of its profile. Each is said whatever media3's copy of it says: that copy
+ * may not have caught up with a stop sent just before ([Downloads.switching]).
  */
-internal fun stopReasons(names: List<String>, holds: (String) -> Boolean): List<Pair<String, Int>> =
-    names.map { it to if (holds(it)) Download.STOP_REASON_NONE else Downloads.STOP_PROFILE_AWAY }
+internal fun stopReasons(names: List<String>, holds: ((String) -> Boolean)?): List<Pair<String, Int>> =
+    names.map { it to if (holds?.invoke(it) == true) Download.STOP_REASON_NONE else Downloads.STOP_PROFILE_AWAY }
