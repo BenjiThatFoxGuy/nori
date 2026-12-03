@@ -109,6 +109,9 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
  * says none of these: it hands over data and kinds, and this words them.
  */
 class Say(private val r: Resources) {
+    /** The app's resources in its language, for words read outside a screen (a view model's). */
+    val resources: Resources get() = r
+
     val home: String = r.getString(R.string.home)
     val search: String = r.getString(R.string.search)
     val library: String = r.getString(R.string.library)

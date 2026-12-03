@@ -451,6 +451,7 @@ private fun KeyDialog(row: SettingRow.Ranked, onDismiss: () -> Unit, onSave: (St
 internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection, actions: dev.nori.music.app.vm.ActionsViewModel?) {
     val nav = LocalNav.current
     val context = LocalContext.current
+    val res = androidx.compose.ui.platform.LocalResources.current
     val p by vm.prefs.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<SavedServer?>(null) }
     var asking by remember { mutableStateOf<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(null) }
@@ -493,7 +494,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             else -> when {
                 action.startsWith("page:") -> nav.settingsGroup(action.removePrefix("page:"))
                 // Whether it asks first, and what it says (`settingsActionAsks`).
-                else -> vm.actionAsks(action, context.resources)?.let { asking = action to it } ?: vm.act(action, onDownload)
+                else -> vm.actionAsks(action, res)?.let { asking = action to it } ?: vm.act(action, onDownload)
             }
         }
     }
