@@ -1891,7 +1891,7 @@ impl App {
     /// Adds the whole page to the queue.
     fn enqueue_page(&self) {
         if !self.page_songs.is_empty() {
-            self.on_session(|s| s.enqueue(self.page_songs.clone(), false));
+            self.on_session(|s| s.enqueue(self.page_songs.clone(), false, self.page_fetch.as_ref().map(Fetch::origin)));
         }
     }
 
@@ -3712,7 +3712,7 @@ impl App {
     fn queue_card(&self, kind: i32, id: String, source: &SharedString, mixed: bool, next: bool) {
         if kind == 3 {
             if let Some(song) = self.shelf_songs.iter().flatten().find(|s| s.id == id) {
-                self.on_session(|s| s.enqueue(vec![song.clone()], next));
+                self.on_session(|s| s.enqueue(vec![song.clone()], next, None));
             }
             return;
         }
@@ -3951,7 +3951,7 @@ impl App {
             0 => self.star(&one),
             3 => self.on_session(|s| s.download(vec![one])),
             4 => self.on_session(|s| s.play_later(Fetch::Radio(one.id, one.source), false)),
-            5 | 6 => self.on_session(|s| s.enqueue(vec![one], how == 5)),
+            5 | 6 => self.on_session(|s| s.enqueue(vec![one], how == 5, None)),
             7 => self.pick_playlist(vec![one]),
             8 => self.ask_remove(vec![nori_core::Keyed::key(&one)]),
             9 => self.on_session(|s| s.download_remove(&nori_core::Keyed::key(&one))),
