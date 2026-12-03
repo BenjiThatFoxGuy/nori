@@ -424,7 +424,8 @@ impl Card {
     fn held_tick(&mut self) -> bool {
         let Some(feed) = self.feed.as_mut() else { return false };
         let ch = feed.format().channels;
-        let mut woke = false;
+        // The engine sleeps through the tick: only a pull clears its wait.
+        let waits = feed.engine_waits();
         // An empty pull surfaces a flush the device was told of, as Android's writer does on each wake.
         feed.pull_i16(&mut []);
         if feed.flushed() {
@@ -432,10 +433,8 @@ impl Card {
             self.held.clear();
         }
         while self.held.len() / ch < self.hold && feed.available() > 0 {
-            let waits = feed.engine_waits();
             self.block.resize(BLOCK * ch, 0);
             let got = feed.pull_i16(&mut self.block);
-            woke |= waits && !feed.engine_waits();
             if feed.flushed() {
                 let back = self.held.len() / ch + got;
                 self.held.clear();
@@ -449,7 +448,7 @@ impl Card {
             self.underruns.fetch_add(1, Ordering::Relaxed);
         }
         self.heard.lock().extend(self.held.drain(..n));
-        woke
+        waits && !feed.engine_waits()
     }
 }
 

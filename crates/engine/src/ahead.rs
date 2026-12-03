@@ -425,7 +425,7 @@ mod tests {
             ahead.wait_ahead();
             let _ = done.send(());
         });
-        assert!(finished.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "{} requests", net.asked.lock().len());
+        assert!(finished.recv_timeout(nori_testdir::STUCK).is_ok(), "{} requests", net.asked.lock().len());
         assert_eq!(*net.asked.lock(), ["http://m/a", "http://m/b", "http://m/c"]);
     }
 

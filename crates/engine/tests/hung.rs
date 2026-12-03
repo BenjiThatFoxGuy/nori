@@ -23,8 +23,8 @@ const RATE: u32 = 44_100;
 const SECS: u32 = 6;
 /// Concurrent requests the client allows per host.
 const SLOTS: usize = 6;
-/// Real time a hung request waits for cancellation: far past any test.
-const FOREVER: Duration = Duration::from_secs(300);
+/// A hung request waits for cancellation, or the test's end.
+const FOREVER: Duration = Duration::MAX;
 
 fn wav(hz: f64) -> Arc<Vec<u8>> {
     Arc::new(common::wav(RATE, &common::sine(RATE, hz, SECS as f64, 12_000.0)))
