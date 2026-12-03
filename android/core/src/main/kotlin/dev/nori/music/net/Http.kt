@@ -372,13 +372,13 @@ class Http(private val context: Context, private val membersOf: (SavedServer) ->
     }
 
     /**
-     * [p]'s TLS exceptions, for its server alone ([Hosts.policyOf] at each connection, a redirect's too): any
-     * certificate accepted where it says so, and its client certificate (read by the core,
-     * `cert::client_identity`) sent; every other host is checked as usual and gets none.
+     * [p]'s TLS exceptions, for its server's host names alone, on any port ([Hosts.policyOf]'s `tls` at each
+     * connection, a redirect's too): any certificate accepted where it says so, and its client certificate
+     * (read by the core, `cert::client_identity`) sent; every other host is checked as usual and gets none.
      */
     private fun tls(b: OkHttpClient.Builder, p: SavedServer, hosts: () -> Hosts) {
         val toServer = { host: String?, port: Int ->
-            host != null && port > 0 && hosts().policyOf(okhttp3.HttpUrl.Builder().scheme("https").host(host).port(port).build()).server
+            host != null && port > 0 && hosts().policyOf(okhttp3.HttpUrl.Builder().scheme("https").host(host).port(port).build()).tls
         }
         val ofServer = { session: SSLSession? -> session != null && toServer(session.peerHost, session.peerPort) }
         val system = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(null as KeyStore?) }
