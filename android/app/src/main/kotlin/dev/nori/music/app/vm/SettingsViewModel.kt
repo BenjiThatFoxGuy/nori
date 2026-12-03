@@ -880,9 +880,10 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /**
      * [profile] with the picked PKCS#12 file as its client certificate, opened with [password]: checked and kept by
-     * the core (`cert::import_client_cert`). Throws its CertException when it is not taken.
+     * the core (`cert::import_client_cert`), off the main thread: the document may come from a cloud provider,
+     * and the key is decrypted. Throws its CertException when it is not taken.
      */
-    fun importClientCert(profile: SavedServer, uri: android.net.Uri, password: String): SavedServer {
+    suspend fun importClientCert(profile: SavedServer, uri: android.net.Uri, password: String): SavedServer = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val app = getApplication<Application>()
         val p12 = try {
             app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw CertException.ReadFile()
@@ -891,7 +892,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             dev.nori.music.NoriLog.w("client certificate input", e)
             throw CertException.ReadFile()
         }
-        return dev.nori.music.ffi.cert.importClientCert(app.filesDir.path, profile, p12, password)
+        dev.nori.music.ffi.cert.importClientCert(app.filesDir.path, profile, p12, password)
     }
 
     private val _folders = MutableStateFlow<List<MusicFolder>>(emptyList())

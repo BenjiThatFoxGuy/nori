@@ -51,6 +51,7 @@ import dev.nori.music.ffi.SignIn
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.settings.label
 import dev.nori.music.settings.server
+import kotlinx.coroutines.launch
 
 /** [kind]'s words, a plugin kind's name and about from its plugin as the view model has them. */
 @Composable
@@ -199,14 +200,15 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
     var headers by remember { mutableStateOf(dev.nori.music.ffi.settings.serverHeadersText(p.headers)) }
     LaunchedEffect(vm) { vm.added.collect { onClose?.invoke() } }
     // Local files read the device's music: its permission is asked as the kind is chosen, and it goes on once granted.
-    var awaitingMusic by remember { mutableStateOf<ServerKind?>(null) }
+    // Saved: the activity may be made anew behind the permission dialog.
+    var awaitingMusic by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val askMusic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val chosen = awaitingMusic.also { awaitingMusic = null }
-        if (granted && chosen != null) vm.chooseKind(chosen) { dev.nori.music.ffi.settings.serverFromForm(p, headers) }
+        val chosen = awaitingMusic.also { awaitingMusic = false }
+        if (granted && chosen) vm.chooseKind(ServerKind.Local) { dev.nori.music.ffi.settings.serverFromForm(p, headers) }
     }
     val choose = { chosen: ServerKind ->
         if (chosen == ServerKind.Local && !vm.musicAllowed()) {
-            awaitingMusic = chosen
+            awaitingMusic = true
             askMusic.launch(vm.musicPermission)
         } else vm.chooseKind(chosen) { dev.nori.music.ffi.settings.serverFromForm(p, headers) }
     }
@@ -347,11 +349,12 @@ fun LoginScreen(vm: SettingsViewModel, initial: SavedServer? = null, kind: Serve
  * it can't; Remove, offered while one is [set], takes it off. Cancel keeps what is set.
  */
 @Composable
-private fun CertSheet(set: Boolean, close: () -> Unit, import: (android.net.Uri, String) -> dev.nori.music.ffi.cert.CertException?, removed: () -> Unit) {
+private fun CertSheet(set: Boolean, close: () -> Unit, import: suspend (android.net.Uri, String) -> dev.nori.music.ffi.cert.CertException?, removed: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf<dev.nori.music.ffi.cert.CertException?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+        if (uri != null) scope.launch {
             failed = import(uri, password)
             if (failed == null) close()
         }
