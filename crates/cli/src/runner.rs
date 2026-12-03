@@ -1094,8 +1094,11 @@ impl Runner {
                 prefs_changed(app);
                 // The group in use opens again on its members as they are now, where it was changed.
                 if let Some(active) = settings.current().and_then(|pr| pr.active_server().cloned()).filter(|a| a.id == profile) {
-                    let here = app.view;
+                    let (here, row, facts) = (app.view, app.settings.row, std::mem::take(&mut app.settings.facts));
                     self.open(app, active, None, here);
+                    // The page as it was, its cursor on the group, until the group's own facts replace these.
+                    app.settings.row = row;
+                    app.settings.set_facts(facts);
                 }
                 return;
             }
@@ -1599,11 +1602,24 @@ mod tests {
     fn a_member_change_reopens_the_group_where_it_was() {
         let dir = nori_testdir::TempDir::new("cli-runner-member");
         let (mut r, mut app, rx) = runner(&dir, vec![group("g", "Home", &["a"]), saved("a", "Ann"), saved("b", "Bob")]);
+        // The group listed last: a page opened afresh puts its cursor on the first profile.
+        let mut prefs = r.root.app.settings.current().unwrap();
+        prefs.servers.rotate_left(1);
+        r.root.app.settings.put(prefs);
+        prefs_changed(&mut app);
         settings_page(&mut r, &mut app, &rx);
+        // The cursor on the group's row, as for its members picker.
+        let pages = app.settings.pages(&app.prefs.clone()).to_vec();
+        let at = crate::settings_view::SettingsView::lines(&pages).iter().position(|l| matches!(l, crate::settings_view::Line::Row(crate::settings_view::Row::Server { id, .. }) if id == "g")).expect("the group's row");
+        app.settings.row.at = at;
         r.carry(&mut app, Cmd::Member { profile: "g".into(), change: MemberChange::Add("b".into()) });
         let s = draw(&mut app, 140, 40);
         dump("member-change", &s);
         assert_eq!(app.view, View::Settings, "the page it was changed from:\n{s}");
+        assert_eq!(app.settings.row.at, at, "the cursor where the change was made:\n{s}");
+        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));
+        draw(&mut app, 140, 40);
+        assert_eq!(app.settings.row.at, at, "and once the group's facts are read");
         assert!(r.session.as_ref().unwrap().core.rules_of(&Some("b".into())).is_some(), "the member added is a source of the group open");
         key(&mut app, KeyCode::Char('1'));
         assert!(app.cmds.contains(&Cmd::Load(crate::backend::Req::Home)), "{:?}", app.cmds);
