@@ -20,7 +20,7 @@ impl DownloadedAlbum {
     fn detail(mut self) -> crate::pages::AlbumDetail {
         self.songs.sort_by_key(|s| (s.disc_number, s.track));
         let mut detail = crate::pages::AlbumDetail::new(self.album, self.songs, Vec::new());
-        detail.queue = crate::pages::PageQueue::of(nori_model::OriginKind::Downloads, &detail.album.id);
+        detail.queue = crate::pages::PageQueue::of(nori_model::OriginKind::Downloads, &detail.album.id, detail.album.source.clone());
         detail
     }
 }

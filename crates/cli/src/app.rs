@@ -5008,10 +5008,10 @@ impl App {
         }
         if let Some(page) = self.page() {
             return Some(match page {
-                Page::Album { id, .. } => PageOrigin::new(OriginKind::Album, id.as_str()),
-                Page::DownloadedAlbum { id, .. } => PageOrigin::new(OriginKind::Downloads, id.as_str()),
-                Page::Artist { id, .. } => PageOrigin::new(OriginKind::Artist, id.as_str()),
-                Page::Playlist { id, .. } => PageOrigin::new(OriginKind::Playlist, id.as_str()),
+                Page::Album { id, source, .. } => PageOrigin::of(OriginKind::Album, id.as_str(), source.clone()),
+                Page::DownloadedAlbum { id, source, .. } => PageOrigin::of(OriginKind::Downloads, id.as_str(), source.clone()),
+                Page::Artist { id, source, .. } => PageOrigin::of(OriginKind::Artist, id.as_str(), source.clone()),
+                Page::Playlist { id, at, .. } => Fetch::Playlist(id.clone(), at.clone()).origin(),
                 Page::Mix { id, .. } => PageOrigin::new(OriginKind::Mix, id.as_str()),
                 Page::Genre { name, .. } => PageOrigin::new(OriginKind::Genre, name.as_str()),
                 Page::Decade { .. } => PageOrigin::new(OriginKind::Songs, ""),

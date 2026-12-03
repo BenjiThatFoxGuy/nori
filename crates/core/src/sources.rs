@@ -204,7 +204,12 @@ pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
         Page::Playlists { v } => v.iter_mut().for_each(|p| p.of_source(source)),
         Page::Found { v } => v.playlists.iter_mut().for_each(|p| p.of_source(source)),
         Page::Feed { v } => v.iter_mut().flat_map(|f| &mut f.playlists).for_each(|p| p.of_source(source)),
-        Page::PlaylistPage { v } => v.playlist.of_source(source),
+        Page::PlaylistPage { v } => {
+            v.playlist.of_source(source);
+            v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Playlist, v.playlist.id.as_str(), Some(source.into())));
+        }
+        Page::AlbumPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Album, v.album.id.as_str(), Some(source.into()))),
+        Page::ArtistPage { v } => v.queue = crate::pages::PageQueue::new(crate::PageOrigin::of(crate::OriginKind::Artist, v.artist.id.as_str(), Some(source.into()))),
         _ => {}
     }
     page
@@ -1407,6 +1412,28 @@ mod tests {
             let list = crate::settings::servers_removed(crate::settings::ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, "b".into());
             crate::settings::StoredPrefs { servers: list.servers, ..p.clone() }
         }).expect("removed");
+    }
+
+    /// One album id in two members is two pages: a queue started from one is not the other's.
+    #[test]
+    fn a_members_page_names_its_member_in_its_queue() {
+        let (_dir, g, a, b) = saved_group();
+        let album = r#"{"subsonic-response":{"status":"ok","album":{"id":"al","name":"Same","song":[{"id":"1","title":"One","isDir":false}]}}}"#;
+        let origin = |member: &str| {
+            let mut got = None;
+            block(g.clone().read_each_in(Some(member.into()), Read::AlbumById { id: "al".into() }, |p| {
+                if let Page::AlbumPage { v } = p {
+                    got = Some(v.queue.origin());
+                }
+            }))
+            .unwrap();
+            got.expect("the album")
+        };
+        a.answer(album);
+        b.answer(album);
+        let (of_a, of_b) = (origin("a"), origin("b"));
+        assert_ne!(of_a, of_b);
+        assert_eq!(of_a.source.as_deref(), Some("a"));
     }
 
     /// A group reaches its members' servers: its ping answers when one of theirs does, and its flush

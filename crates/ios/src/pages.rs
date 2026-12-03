@@ -1874,7 +1874,8 @@ pub(crate) fn request(token: u64, id: String, px: u32, mut stand_in: impl FnMut(
     }
 }
 
-/// The queue origin a headed page's Play and Shuffle start: its kind (as in [`nori_ios_read`]) and id.
+/// The queue origin a headed page's Play and Shuffle start: its kind (as in [`nori_ios_read`]) and item
+/// ([`ItemRef::taken`]).
 fn page_origin(kind: i32, id: &str) -> Option<PageOrigin> {
     let kind = match kind {
         PAGE_DOWNLOADED_ALBUM => OriginKind::Downloads,
@@ -1886,7 +1887,8 @@ fn page_origin(kind: i32, id: &str) -> Option<PageOrigin> {
         PAGE_GENRE => OriginKind::Genre,
         _ => return None,
     };
-    Some(PageOrigin::new(kind, id))
+    let item = ItemRef::taken(id);
+    Some(PageOrigin::of(kind, item.id, item.source))
 }
 
 /// A headed page's Play and Shuffle as they stand (`pages::hero_buttons`), packed as

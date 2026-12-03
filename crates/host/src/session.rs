@@ -1914,15 +1914,15 @@ impl Handle {
     /// `set` keeps its entry). A search's song plays alone: its results are no album. Sent to the active
     /// device while it is another one.
     fn play_kept(&self, songs: Vec<Song>, start: usize, shuffle: bool, from: Option<PageOrigin>, keep: bool) {
-        let picked = songs.get(start).map(|s| s.id.clone());
-        let songs: Vec<Song> = match from.as_ref().map(|o| o.kind) {
-            Some(nori_core::OriginKind::Search) => songs.into_iter().nth(start).into_iter().collect(),
-            _ => songs.into_iter().filter(|s| !s.is_provider() || Some(&s.id) == picked.as_ref()).collect(),
+        let songs: Vec<(usize, Song)> = match from.as_ref().map(|o| o.kind) {
+            Some(nori_core::OriginKind::Search) => songs.into_iter().enumerate().nth(start).into_iter().collect(),
+            _ => songs.into_iter().enumerate().filter(|(i, s)| !s.is_provider() || *i == start).collect(),
         };
         if songs.is_empty() {
             return;
         }
-        let start = picked.and_then(|id| songs.iter().position(|s| s.id == id)).unwrap_or(0);
+        let start = songs.iter().position(|(i, _)| *i == start).unwrap_or(0);
+        let songs: Vec<Song> = songs.into_iter().map(|(_, s)| s).collect();
         if self.guest {
             if let Some(r) = self.remotes.get() {
                 r.jam_play(songs, start as u32, shuffle);
@@ -2266,6 +2266,18 @@ mod tests {
         let (a, b) = (ItemKey { source: Some("nd1".into()), id: "a".into() }, ItemKey { source: Some("nd2".into()), id: "b".into() });
         assert_eq!(s.core.session.playlist(|p| p.ids().to_vec()), [a, b.clone()], "kept with the group's queue");
         assert!(s.core.session.song(&b).is_some() && s.core.session.song(&ItemKey::own("b")).is_none(), "b is nd2's");
+        s.close();
+    }
+
+    /// Two members' songs of one id in a list: the one picked plays, not the other member's.
+    #[test]
+    fn the_picked_one_of_two_members_songs_of_one_id_plays() {
+        let dir = nori_testdir::TempDir::new("host-picked-member");
+        let (queue, home) = saved_group(dir.path());
+        let s = Session::open(Open { offline: true, ..test_open(queue, dir.path(), home, Box::new(nori_engine::wav::WavOutput::new(dir.join("out.wav"), 1.0))) }).unwrap();
+        let songs = vec![Song { id: "x".into(), source: Some("nd1".into()), ..Default::default() }, Song { id: "x".into(), source: Some("nd2".into()), ..Default::default() }];
+        s.play(songs, 1, false, None);
+        assert_eq!(s.core.session.playlist(|p| p.current_id().cloned()), Some(ItemKey { source: Some("nd2".into()), id: "x".into() }));
         s.close();
     }
 
