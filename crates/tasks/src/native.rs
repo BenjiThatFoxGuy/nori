@@ -51,9 +51,9 @@ struct State {
 }
 
 impl State {
-    /// The executor's clock, µs.
+    /// The executor's clock, µs: [`Tasks::now_us`]'s, so a due time read from it is when a timer fires.
     fn now(&self) -> i64 {
-        self.simulated.unwrap_or_else(|| nori_time::monotonic().as_micros() as i64)
+        self.simulated.unwrap_or_else(nori_time::device_us)
     }
 
     /// When the next timer or deadline is due.
@@ -440,6 +440,17 @@ mod tests {
             said.send(()).unwrap();
         }));
         heard.recv_timeout(STUCK).expect("the timer fired");
+    }
+
+    /// A due time read from `now_us`, as the host's queue saver keeps one, is on the clock its timers
+    /// keep.
+    #[test]
+    fn timers_keep_the_clock_now_us_reads() {
+        let tasks = Native::new("clock-test").unwrap();
+        let before = tasks.now_us();
+        let timers = tasks.shared.state().now();
+        let after = tasks.now_us();
+        assert!((before..=after).contains(&timers), "{timers} µs on the timers' clock, {before}..={after} µs read");
     }
 
     #[test]
