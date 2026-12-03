@@ -2534,6 +2534,36 @@ fn a_lagging_count_near_a_join_stays_on_its_song() {
     rig.engine.stop();
 }
 
+/// A count that never restarts, read near the join and then corrected back past the jitter (a cast's
+/// count extrapolated, then re-anchored by a late status): the first song plays on, and the next is
+/// counted from its join once the output reaches it.
+#[test]
+fn a_count_corrected_back_near_a_join_stays_on_its_song() {
+    let d = encoder().expect("ffmpeg makes the songs");
+    let (a, b) = (mp3(&d, "a", 3, 440), mp3(&d, "b", 3, 660));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &a), ("b", &b)]);
+    let fake = Fake::new(MP3_ONLY);
+    fake.phone(false, false);
+    fake.0.lock().grant = None;
+    let rig = Rig::new(server, vec![("a".into(), "mp3".into(), 3_000), ("b".into(), "mp3".into(), 3_000)], app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    assert!(rig.time.until(Duration::from_secs(30), || fake.0.lock().head >= 123_480), "{:?}", fake.notes());
+    rig.engine.look();
+    rig.run(10);
+    fake.read_as(&[Some(4_410)]);
+    rig.engine.look();
+    rig.run(10);
+    let s = rig.engine.status();
+    assert!(s.index == Some(0) && !rig.heard_song("b"), "still a: {s:?} {:?}", fake.notes());
+    assert!(rig.time.until(Duration::from_secs(30), || fake.0.lock().head >= 176_400), "{:?}", fake.notes());
+    rig.engine.look();
+    rig.run(10);
+    let s = rig.engine.status();
+    assert!(s.index == Some(1) && (900..=1_100).contains(&s.position_ms), "a second into b: {s:?} {:?}", fake.notes());
+    rig.engine.stop();
+}
+
 #[test]
 fn small_track_place() {
     let d = dir();
