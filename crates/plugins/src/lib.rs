@@ -211,7 +211,8 @@ pub struct Plugins {
 }
 
 /// `lock` taken, for a lock held while a plugin is compiled or started (the workers, the stages, the
-/// preparation): a panic there comes before the value is set, so a poisoned lock's value is whole.
+/// preparation) or while the client is called (a throw on its platform is a panic here): a panic
+/// there comes before the value is set, so a poisoned lock's value is whole.
 pub(crate) fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -221,6 +222,7 @@ impl Plugins {
     /// of is turned off; a last start that never finished with none marked starts this one with every
     /// plugin off.
     pub fn open(dir: PathBuf, side: Arc<dyn Side>) -> Arc<Plugins> {
+        package::recover(&dir);
         let index: Index = std::fs::read(dir.join("index.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         let mut installed: Vec<Installed> = index
             .plugin
@@ -231,7 +233,6 @@ impl Plugins {
                 Some(Installed { manifest: Arc::new(manifest), enabled: e.enabled, repo: e.repo.clone(), held: e.held, key: e.key.clone(), crashed: e.crashed })
             })
             .collect();
-        package::sweep(&dir);
         let (marks, last) = safe::Marks::open(dir.join("safe"), !installed.is_empty());
         let (mut safe_start, mut paused) = (None, Vec::new());
         if let Some(last) = last.map(|l| l.crashed(side.last_exit())) {
@@ -354,9 +355,8 @@ impl Plugins {
                 .filter_map(|i| {
                     let folder = self.folder(&i.manifest.id);
                     let mark = self.marks.mark(&i.manifest.id, safe::Caller::Preparation);
-                    let component = mark.calling(|| runtime::component(&folder)).map_err(|e| nori_model::alog::info(&format!("plugin {}: {e:?}", i.manifest.id))).ok()?;
                     // An instance of its own: preparing a song takes long, and its other calls go on meanwhile.
-                    let worker = Worker::start(i.manifest.clone(), folder, component, self.shared(), mark).ok()?;
+                    let worker = Worker::start(i.manifest.clone(), folder, self.shared(), mark).ok()?;
                     Some(prepare::Hearer { id: i.manifest.id.clone(), worker, prepares: i.manifest.extends("preparation"), analyses: i.manifest.extends("automix") })
                 })
                 .collect();
@@ -444,7 +444,10 @@ impl Plugins {
     /// `key` (already checked). An update keeps its place, its being on and its being held; the first
     /// signed version pins its key. A plugin that can't start stays installed: its start only logs.
     pub(crate) fn install_as(&self, from: &Path, repo: Option<String>, key: Option<String>, when_new: WhenNew) -> Result<Arc<Manifest>, Refusal> {
-        let manifest = Arc::new(package::install(from, &self.dir, |m| self.admits(&m.id, key.as_deref()))?);
+        // Held until what is installed is published: another install's admission and publication
+        // come before or after this one's, never between.
+        let swapped = package::install(from, &self.dir, |m| self.admits(&m.id, key.as_deref()))?;
+        let manifest = Arc::new(swapped.manifest.clone());
         let mut list = self.installed.lock().expect("not poisoned");
         let at = list.iter().position(|i| i.manifest.id == manifest.id);
         let had = at.map(|p| Standing { on: list[p].enabled, held: list[p].held, place: p as u32 });
@@ -461,6 +464,7 @@ impl Plugins {
         self.keep(&list);
         let on = list.iter().any(|i| i.manifest.id == manifest.id && i.enabled);
         drop(list);
+        drop(swapped);
         self.forget_made();
         held(&self.workers).remove(&manifest.id);
         self.lan.forget(&manifest.id);
@@ -527,8 +531,7 @@ impl Plugins {
         }
         let folder = self.folder(id);
         let mark = self.marks.mark(id, safe::Caller::Worker);
-        let component = mark.calling(|| runtime::component(&folder)).map_err(|e| nori_model::alog::info(&format!("plugin {id}: {e:?}"))).ok()?;
-        let w = Worker::start(i.manifest.clone(), folder, component, self.shared(), mark).ok()?;
+        let w = Worker::start(i.manifest.clone(), folder, self.shared(), mark).ok()?;
         // Started at once, so its overrides are in effect without waiting for a first call.
         w.post(|_, _| Ok(()));
         workers.insert(id.to_string(), w.clone());

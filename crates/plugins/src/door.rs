@@ -69,13 +69,7 @@ impl Door {
                     live.fetch_sub(1, Ordering::AcqRel);
                     continue;
                 }
-                let (answer, place) = (answer.clone(), Place(live.clone()));
-                let _ = std::thread::Builder::new().name("nori-plugin-door-in".into()).spawn(move || {
-                    let _place = place;
-                    if let Some(request) = conn.set_read_timeout(Some(request_wait)).ok().and_then(|()| conn.try_clone().ok()).and_then(|c| read(&mut BufReader::new(c))) {
-                        answer(request, conn);
-                    }
-                });
+                answered_apart(std::thread::Builder::new().name("nori-plugin-door-in".into()), conn, request_wait, answer.clone(), Place(live.clone()));
             }
         })?;
         Ok(Door { port, closed, accepting: Some(accepting) })
@@ -84,6 +78,16 @@ impl Door {
     pub fn port(&self) -> u16 {
         self.port
     }
+}
+
+/// Answers `conn` on a `thread` of its own, which holds its `place` until it ends.
+fn answered_apart(thread: std::thread::Builder, conn: TcpStream, request_wait: Duration, answer: Arc<Answer>, place: Place) {
+    let _ = thread.spawn(move || {
+        let _place = place;
+        if let Some(request) = conn.set_read_timeout(Some(request_wait)).ok().and_then(|()| conn.try_clone().ok()).and_then(|c| read(&mut BufReader::new(c))) {
+            answer(request, conn);
+        }
+    });
 }
 
 /// A connection's place among the [`MAX_CONNECTIONS`], given back however its thread ends, or if it
@@ -232,19 +236,36 @@ mod tests {
 
     #[test]
     fn a_connection_whose_answer_panicked_gives_its_place_back() {
-        let door = Door::open(nori_testdir::STUCK, Box::new(|r, conn| {
-            assert_ne!(r.path, "/panic", "a bug in the answer");
+        let panicked = Arc::new(AtomicUsize::new(0));
+        let counting = panicked.clone();
+        let door = Door::open(nori_testdir::STUCK, Box::new(move |r, conn| {
+            if r.path == "/panic" {
+                counting.fetch_add(1, Ordering::AcqRel);
+                panic!("a bug in the answer");
+            }
             respond(conn, &Response::status(200));
         }))
         .unwrap();
-        for _ in 0..MAX_CONNECTIONS {
+        for n in 1..=MAX_CONNECTIONS {
             assert_eq!(asked(door.port(), "/panic"), "");
+            assert_eq!(panicked.load(Ordering::Acquire), n, "its answer panicked");
         }
         // The last thread may still be unwinding: the door answers once it has gone.
         let since = std::time::Instant::now();
         while asked(door.port(), "/") != "HTTP/1.1 200 OK" {
             assert!(since.elapsed() < nori_testdir::STUCK, "every place is taken");
         }
+    }
+
+    #[test]
+    fn a_connection_whose_thread_cannot_start_gives_its_place_back() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let live = Arc::new(AtomicUsize::new(1));
+        // A stack larger than any address space: the thread can't start.
+        answered_apart(std::thread::Builder::new().stack_size(usize::MAX / 2), conn, nori_testdir::STUCK, Arc::new(Box::new(|_, _| {})), Place(live.clone()));
+        assert_eq!(live.load(Ordering::Acquire), 0);
     }
 
     #[test]

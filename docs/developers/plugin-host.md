@@ -60,14 +60,22 @@ work, in this order:
 
 1. It reads the package's files and the manifest from the wasm's `nori:plugin` section.
 2. It checks the manifest's API version, id, override keys (`nori_settings::overrides::overridable`),
-   assets and stage slot. `Plugins::admits` checks the pinned key.
-3. It writes the files to a folder of its own beside the installed version (`.<id>.new-<n>/`), with
-   `manifest.bin`, so two installs of one plugin never share one.
+   assets and stage slot.
+3. It takes the plugins folder's install lock (`.install.lock`, which every nori sharing the folder
+   takes, the terminal and the desktop alike), then `Plugins::admits` checks the pinned key, and it
+   writes the files to `.<id>.staged/` beside the installed version, with `manifest.bin`. The lock is
+   held until `install_as` has listed the new version with its repo and key, so two installs of one
+   plugin each admit, swap and list in turn.
 4. It compiles the component there (`runtime::component`). A component that imports a call of an
    interface not in `runtime::LINKED` is refused as `Refusal::Needs`.
-5. Under the plugin's store lock, it moves the old version's `store/`, `cache/` and `assets/` into the
-   new folder, and swaps the folders. If a step fails, the installed version is put back as it was.
-   What an install stopped midway leaves is removed when the plugins next open.
+5. Under the plugin's store lock, it sets the installed folder aside as `.<id>.old/`, puts the new one
+   in its place, and moves the old version's `store/`, `cache/` and `assets/` into it.
+
+Stopped after any step of 5, the plugin is there with its data when the plugins next open, the old
+version or the new: `package::recover`, under the same lock, puts a folder set aside back or moves its
+data into the new one, and removes a staged folder. Data only ever moves: an entry of `store/`,
+`cache/` or `assets/` the new version already has stays in the folder set aside, and nothing else
+removes it.
 
 A package from a repo is fetched first, and `nori_plugin_index::package::checked` compares its sha256
 and verifies its signature before step 1. The install sheet runs steps 1 and 2 only.
@@ -90,8 +98,9 @@ for size, since it runs only at install, and wasmtime's calls into plugins for s
 
 Each running plugin has its own instance on a thread of its own, the `Worker` (`worker.rs`), named
 `plugin <id>`. The thread starts when the plugin is turned on, if it has a lifecycle, or at its first
-call. Its calls may block: its HTTP waits on the core's transport there, so the core's executors never
-wait on a plugin.
+call. The plugin is compiled (or its `compiled.cwasm` loaded) there, before its first job, so starting
+a worker only spawns the thread and no caller waits for a compile. Its calls may block: its HTTP waits
+on the core's transport there, so the core's executors never wait on a plugin.
 
 - **A provider's info.** The worker asks for the add form and sign-in first and caches the answer
   (`Worker::provider_info`). If the worker exits during startup, waiting callers get no info. One that
@@ -103,7 +112,8 @@ wait on a plugin.
   (`Worker::opens`).
 - **Fuel.** Each job gets `runtime::CALL_FUEL`. A decider's call gets `worker::DECIDE_FUEL`, and
   `Plugins::within` waits at most its budget, on the caller's own thread (`Tasks::block_within`), so a
-  busy plugin executor never holds playback. An answer that comes later is dropped.
+  busy plugin executor never holds playback. Once the budget has passed, nori's answer wins even over
+  one that came meanwhile; an answer that comes later is dropped.
 - **Callers that left.** A `call` whose caller has gone, such as a search typed over, is skipped when
   its turn comes. A call that already began stops waiting for its HTTP (`host::Caller`). Its requests
   on their way are dropped and answer with an error, and new ones are refused. The plugin returns
