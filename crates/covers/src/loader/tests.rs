@@ -1217,3 +1217,19 @@ fn fetched_covers_waiting_for_a_worker_are_bounded() {
     }
     drop(tickets);
 }
+
+/// A cover of this device's own files is kept where it is: a thread that must not wait on the network
+/// reads it there (a cast's cover), and nothing is fetched for it.
+#[test]
+fn a_local_cover_is_kept_where_it_is() {
+    let d = dir("local");
+    let server = Server::new(200);
+    let loader = Loader::new(config(Some(d.to_path_buf()), 1), CoverNet::over(server.clone()));
+    let photo = format!("{}/testdata/photo.jpg", env!("CARGO_MANIFEST_DIR"));
+    let address = nori_core::local::cover_address(&photo);
+    let mut bytes = Vec::new();
+    assert!(loader.kept(&address, &mut bytes));
+    assert_eq!(bytes, std::fs::read(&photo).unwrap());
+    loader.warm(&address);
+    assert!(loader.inner.jobs.lock().flights.is_empty(), "warmed through the network");
+}

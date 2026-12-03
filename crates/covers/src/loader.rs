@@ -496,9 +496,9 @@ impl<P: Paint> Loader<P> {
     }
 
     /// Prefetches `url` to disk without decoding (e.g. for a downloaded song). Queued behind every view
-    /// request. No-op for provider covers, which are never kept.
+    /// request. No-op for provider covers, which are never kept, and this device's own, read where they are.
     pub fn warm(&self, url: &str) {
-        if is_provider_cover(url) || self.inner.dir.is_none() {
+        if is_provider_cover(url) || nori_core::local::cover_path(url).is_some() || self.inner.dir.is_none() {
             return;
         }
         let job = Job::Disk(Key::of(&self.inner.net, url));
@@ -522,13 +522,13 @@ impl<P: Paint> Loader<P> {
     /// Reads the raw cover file into `out` on this thread (from disk, or fetched and kept).
     pub fn read(&self, url: &str, out: &mut Vec<u8>) -> Result<(), Error> {
         let waker = Waker::from(Arc::new(Unpark(thread::current())));
-        self.inner.bytes(Key::of(&self.inner.net, url), url, out, &waker, true)
+        self.inner.bytes(Key::of(&self.inner.net, url), url, out, Some(&waker))
     }
 
-    /// Reads the raw cover file into `out` from disk only, for a thread that must not wait on the
-    /// network; on a miss it is warmed for next time and this returns false.
+    /// Reads the raw cover file into `out` from what this device keeps only, for a thread that must not
+    /// wait on the network; on a miss it is warmed for next time and this returns false.
     pub fn kept(&self, url: &str, out: &mut Vec<u8>) -> bool {
-        let kept = self.disk().is_some_and(|d| d.read(self.key(url), out));
+        let kept = self.inner.bytes(self.key(url), url, out, None).is_ok();
         if !kept {
             self.warm(url);
         }
@@ -616,16 +616,10 @@ fn block_on<F: Future>(f: F, waker: &Waker) -> F::Output {
 }
 
 /// Per-worker state reused across covers.
+#[derive(Default)]
 struct Worker {
     decoder: Decoder,
     bytes: Vec<u8>,
-    waker: Waker,
-}
-
-impl Worker {
-    fn new() -> Worker {
-        Worker { decoder: Decoder::new(), bytes: Vec::new(), waker: Waker::from(Arc::new(Unpark(thread::current()))) }
-    }
 }
 
 /// A worker's place in the counts (of its `generation`), and whether it is on its way back to the queue
@@ -741,7 +735,7 @@ impl<P: Paint> Inner<P> {
 
     fn work(self: Arc<Self>, generation: u64) {
         let mut leaving = Leaving { inner: &self, generation, returning: false, left: false };
-        let mut w = Worker::new();
+        let mut w = Worker::default();
         loop {
             let (job, work) = {
                 let mut jobs = self.jobs.lock();
@@ -827,7 +821,7 @@ impl<P: Paint> Inner<P> {
                 Ok(None) => continue,
                 Err(p) => {
                     // Reset possibly inconsistent buffers and refetch the file next time.
-                    w = Worker::new();
+                    w = Worker::default();
                     if let Some(d) = self.disk() {
                         d.remove(job.key());
                     }
@@ -957,7 +951,7 @@ impl<P: Paint> Inner<P> {
     /// Reads the kept file and decodes it; a file not kept is handed to a fetch thread for a
     /// [`Job::Picture`] (None: the flight goes on there) and is [`Error::NotKept`] for a [`Job::Kept`].
     fn look(self: &Arc<Self>, job: Job, key: &Sized, url: String, w: &mut Worker, returning: &mut bool) -> Option<Result<P::Picture, Error>> {
-        match self.bytes(key.key, &url, &mut w.bytes, &w.waker, false) {
+        match self.bytes(key.key, &url, &mut w.bytes, None) {
             Ok(()) => self.decode(job, key, w),
             Err(Error::NotKept) if matches!(job, Job::Picture(_)) => {
                 self.to_fetch(job, url, returning);
@@ -1002,9 +996,9 @@ impl<P: Paint> Inner<P> {
         })
     }
 
-    /// Reads the cover file into `out` from disk (provider covers: memory), or, with `fetch`, fetches it and
-    /// keeps it; without, a file not kept is [`Error::NotKept`].
-    fn bytes(&self, key: Key, url: &str, out: &mut Vec<u8>, waker: &Waker, fetch: bool) -> Result<(), Error> {
+    /// Reads the cover file into `out` from disk (provider covers: memory), or, with a waker to fetch on,
+    /// fetches it and keeps it; without, a file not kept is [`Error::NotKept`].
+    fn bytes(&self, key: Key, url: &str, out: &mut Vec<u8>, fetch: Option<&Waker>) -> Result<(), Error> {
         // A cover on this device is read where it is, never kept again.
         if let Some(path) = nori_core::local::cover_path(url) {
             *out = nori_core::local::cover_bytes(path).map_err(|e| Error::Transport { kind: FailureKind::Other, detail: Some(e.to_string()) })?;
@@ -1029,9 +1023,7 @@ impl<P: Paint> Inner<P> {
                 return Ok(());
             }
         }
-        if !fetch {
-            return Err(Error::NotKept);
-        }
+        let Some(waker) = fetch else { return Err(Error::NotKept) };
         self.fetched(key, url, out, waker)
     }
 
