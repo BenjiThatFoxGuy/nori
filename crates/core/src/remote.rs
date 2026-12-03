@@ -2606,14 +2606,15 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     if let Some(local) = local {
         // The host's kind rides after the secret ([`Remote::open_lan_jam`]); the door knows the secret alone.
         let (secret, kind) = local.split_once('~').map_or((local, None), |(s, k)| (s, crate::settings::ServerKind::from_id(k)));
-        // The door checks the join's signature against its own clock: this device's remote's, as its
-        // other LAN requests are signed, read as it is signed.
-        let wall_ms = remote.as_ref().map_or_else(db::now_ms, |r| r.tasks.unix_ms());
-        let target = lan::signed(secret, "GET", &lan::target("noriRemote.join", &[("name".into(), name), ("nonce".into(), nonce.clone())]), b"", wall_ms);
+        let join = lan::target("noriRemote.join", &[("name".into(), name), ("nonce".into(), nonce.clone())]);
         // The host's door at each of its addresses, those on this device's networks first, until one answers.
         let doors = lan::door_order(servers.iter().filter_map(|s| s.strip_prefix("http://")?.trim_end_matches('/').parse().ok()), &own_nets());
         let mut failed = None;
         for door in doors {
+            // The door checks the signature against its own clock: signed with this device's remote's, as
+            // its other LAN requests are, as it is sent, so a door that failed slowly before ages nothing.
+            let wall_ms = remote.as_ref().map_or_else(db::now_ms, |r| r.tasks.unix_ms());
+            let target = lan::signed(secret, "GET", &join, b"", wall_ms);
             let server = format!("http://{door}");
             // A door refuses with 401 and a JSON body, which `transport::get` would take for an answer.
             match transport.get(format!("{server}{target}"), 0).await.map(|r| r.status) {

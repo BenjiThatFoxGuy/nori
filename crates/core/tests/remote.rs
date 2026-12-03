@@ -3098,6 +3098,52 @@ fn a_relay_join_reads_no_wall_clock() {
     relay.close();
 }
 
+/// A LAN jam host's two doors: the first fails, after a while on the clock; the second takes the join and
+/// keeps the time it was signed with, beside the clock's as it came.
+struct Doors {
+    sim: Arc<Native>,
+    joins: Mutex<Vec<(i64, i64)>>,
+}
+
+#[async_trait::async_trait]
+impl Transport for Doors {
+    async fn get(&self, url: String, _timeout_ms: u32) -> Result<TransportResponse, TransportError> {
+        if url.starts_with("http://127.0.0.1:1/") {
+            self.sim.sleep(Duration::from_secs(30)).await;
+            return Err(TransportError::Failed { kind: FailureKind::Connect, detail: Some("timed out".into()) });
+        }
+        let signed = nori_remote::lan::query(&url, "ts").and_then(|ts| ts.parse().ok()).expect("a signed join");
+        self.joins.lock().push((signed, self.sim.unix_ms()));
+        Ok(TransportResponse { status: 200, body: Vec::new(), headers: Vec::new() })
+    }
+
+    async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
+        self.get(request.url, 0).await
+    }
+
+    fn address_changed(&self) {}
+
+    fn network(&self) -> nori_core::transport::Network {
+        nori_core::transport::Network::Unmetered
+    }
+}
+
+/// A LAN join reaches the host's second address once the first failed slowly, signed with the time it
+/// is sent there: the door checks it against its clock.
+#[test]
+fn a_lan_join_is_signed_as_each_door_is_asked() {
+    let relay = Relay::new();
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let doors = Arc::new(Doors { sim: relay.sim.clone(), joins: Mutex::default() });
+    let link = "nori://jam?s=http://127.0.0.1:1&s=http://127.0.0.1:2&k=lan-sesame".to_string();
+    let joined = relay.sim.run("a join", jam_join(doors.clone(), desk.core.session.settings.clone(), Some(desk.remote.clone()), link, "Me".into())).unwrap();
+    assert!(matches!(joined, JamJoin::Joined { .. }), "{joined:?}");
+    let joins = doors.joins.lock().clone();
+    assert_eq!(joins.len(), 1);
+    assert_eq!(joins[0].0, joins[0].1, "signed as sent");
+    relay.close();
+}
+
 /// A jam whose close did not reach the relay is still listed in this device's polls: it is closed again,
 /// never shown as a jam this device is in.
 #[test]
