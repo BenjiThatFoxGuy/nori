@@ -189,7 +189,6 @@ impl Live {
 impl Nori {
     pub(crate) fn enter(&self, profile: SavedServer) -> Result<(), JsValue> {
         self.leave_for(Some(&profile));
-        self.opening(&profile);
         let live = &self.live;
         let (said, wake) = (live.said.clone(), live.wake.clone());
         let out: nori_host::session::Out = Arc::new(move |s| {
