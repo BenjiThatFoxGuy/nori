@@ -37,6 +37,20 @@
 One Rust core plays, queues and decides, and each app only draws. Every app has the same design, Nori
 Seasons. nori is and always will be free. You can support it from **Settings** in the app.
 
+## This fork
+
+This is Benji's personal fork of nori, kept at BenjiThatFoxGuy/nori. It builds its own images and
+ships the fixes he wants rather than waiting upstream:
+
+- **Whole albums play through octo-fiesta.** Hitting Play on an album served by octo-fiesta (or any
+  Subsonic server) now queues the whole album instead of just the first track. Provider songs
+  download from the server as they come up.
+- **iOS on modern devices.** The iPod build still targets the jailbroken 6th-generation iPod touch;
+  extending iOS support to modern iPhones and iPads is planned.
+
+Everything else — Android, desktop, terminal, web — comes from upstream norifm/nori and is rebased
+when it makes sense.
+
 ## Install
 
 Every file is on the [latest release](https://github.com/norifm/nori/releases/latest). The
