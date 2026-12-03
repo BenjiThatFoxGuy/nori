@@ -595,8 +595,8 @@ pub struct App {
     scrobbler_approved: Option<String>,
     /// The songs of Home's sections, by section (none for a section of albums or playlists).
     shelf_songs: Vec<Vec<Song>>,
-    /// The song card whose menu is open, by its section and place there (list 5).
-    card_song: Option<(usize, usize)>,
+    /// The song card whose menu is open, by its song's id (list 5): found again where Home moved it.
+    card_song: Option<String>,
     /// The row of each of Home's sections; None for a source's own shelf.
     shelf_rows: Vec<Option<nori_core::settings::HomeRow>>,
     /// The Home row shown whole (Show all), read a page at a time.
@@ -792,11 +792,11 @@ fn card_menus(ui: &AppWindow, h: &AppHandle) {
         }
         let mut found = false;
         app.with(|a| {
-            a.card_song = a.shelf_song_at(&card.id);
-            found = a.card_song.is_some();
+            found = a.shelf_song_at(&card.id).is_some();
+            a.card_song = found.then(|| card.id.to_string());
         });
         if found {
-            m.invoke_row_menu_at(5, 0, card.title, card.sub, card.art, card.source, x, y);
+            m.invoke_row_menu_at(5, 0, SharedString::default(), card.title, card.sub, card.art, card.source, x, y);
         }
     });
 }
@@ -1477,11 +1477,11 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         marks.with(|a| mark = a.source_mark(&source_of(&source)));
         mark
     });
-    on!(ui.on_song, h, |a, list, i, how| a.song(list, i as usize, how));
+    on!(ui.on_song, h, |a, list, i, id, how| a.song(list, i as usize, &id, how));
     let menu = h.clone();
-    ui.on_song_menu(move |list, i| {
+    ui.on_song_menu(move |list, i, id| {
         let mut lines = ModelRc::default();
-        menu.with(|a| lines = a.song_menu(list, i as usize));
+        menu.with(|a| lines = a.song_menu(list, i as usize, &id));
         lines
     });
     let menu = h.clone();
@@ -3694,7 +3694,7 @@ impl App {
         }
         match line {
             Some(PreviewLine::Artist { .. } | PreviewLine::Album { .. } | PreviewLine::Playlist { .. }) => self.open_card(card),
-            Some(PreviewLine::Song { .. }) => self.song(4, i, -1),
+            Some(PreviewLine::Song { .. }) => self.song(4, i, "", -1),
             Some(PreviewLine::All) => {
                 self.trail.left();
                 self.go(View::Search);
@@ -3727,10 +3727,24 @@ impl App {
             1 => self.songs.get(i),
             3 => self.queue.as_ref().and_then(|q| q.songs.get(i)),
             4 => self.preview_song(i).and_then(|at| self.search_found.songs.get(at)),
-            5 => self.card_song.and_then(|(shelf, at)| self.shelf_songs.get(shelf)?.get(at)),
+            5 => self.card_song.as_deref().and_then(|id| self.shelf_song_at(id)).and_then(|(shelf, at)| self.shelf_songs.get(shelf)?.get(at)),
             _ => self.search_songs.get(i),
         }
         .cloned()
+    }
+
+    /// Song `id`, drawn at row `i` of `list`, and its index there now ([`place_of`]). The preview's and the
+    /// song cards' (4, 5) are found by their row.
+    fn list_song_of(&self, list: i32, i: usize, id: &str) -> Option<(usize, Song)> {
+        let songs: &[Song] = match list {
+            0 => &self.page_songs,
+            1 => &self.songs,
+            3 => self.queue.as_ref().map_or(&[], |q| &q.songs[..]),
+            4 | 5 => return self.list_song(list, i).map(|one| (i, one)),
+            _ => &self.search_songs,
+        };
+        let at = place_of(songs, i, id)?;
+        Some((at, songs[at].clone()))
     }
 
     /// The search song at line `i` of the preview, by its place in the search's songs.
@@ -3741,10 +3755,10 @@ impl App {
         }
     }
 
-    /// Song `i` of `list`'s menu, made as it opens. A song of a playlist the profile may change also offers
-    /// to take it out, after Add to playlist.
-    fn song_menu(&self, list: i32, i: usize) -> ModelRc<SongGo> {
-        let Some(one) = self.list_song(list, i) else { return ModelRc::default() };
+    /// The menu of song `id` at row `i` of `list`, made as it opens. A song of a playlist the profile may
+    /// change also offers to take it out, after Add to playlist.
+    fn song_menu(&self, list: i32, i: usize, id: &str) -> ModelRc<SongGo> {
+        let Some((i, one)) = self.list_song_of(list, i, id) else { return ModelRc::default() };
         // The page's own songs are list 0: their menu leaves out the page's album or artist.
         let ui = self.ui();
         let page = (list == 0).then(|| ui.get_page_id().to_string()).filter(|id| !id.is_empty()).and_then(|id| match ui.get_page_kind() {
@@ -3821,15 +3835,15 @@ impl App {
         lines
     }
 
-    /// Plays song `i` of `list` (`how` -1), or does its menu's line `how` (`SongGo::kind`).
-    fn song(&mut self, list: i32, i: usize, how: i32) {
+    /// Plays song `id` at row `i` of `list` (`how` -1), or does its menu's line `how` (`SongGo::kind`).
+    fn song(&mut self, list: i32, i: usize, id: &str, how: i32) {
         if list == 5 {
-            if let Some((shelf, at)) = self.card_song {
+            if let Some((shelf, at)) = self.card_song.as_deref().and_then(|id| self.shelf_song_at(id)) {
                 self.home_song(shelf, at, how);
             }
             return;
         }
-        let Some(one) = self.list_song(list, i) else { return };
+        let Some((i, one)) = self.list_song_of(list, i, id) else { return };
         if (list == 2 || list == 4) && how == -1 {
             self.search_used();
             return self.play_found(one);
@@ -7131,6 +7145,15 @@ impl App {
     }
 }
 
+/// Where song `id`, drawn at row `i` of `songs`, is now: still there, else where the list moved it since;
+/// none once it left. A menu acts on the song it was opened on, whatever the list did meanwhile.
+fn place_of(songs: &[Song], i: usize, id: &str) -> Option<usize> {
+    if songs.get(i).is_some_and(|s| s.id == id) {
+        return Some(i);
+    }
+    songs.iter().position(|s| s.id == id)
+}
+
 fn position_shown(ui: &AppWindow, player: Option<&PlayerBar>, position_ms: i32) {
     ui.set_position_ms(position_ms);
     if ui.get_full_player() || player.is_none() { ui.set_display_position_ms(position_ms); }
@@ -7454,6 +7477,7 @@ fn row(s: &Song, index: usize, playing: bool) -> SongRow {
         remote: s.is_external,
         shift: 0,
         new: false,
+        id: s.id.as_str().into(),
     }
 }
 
@@ -7578,6 +7602,23 @@ mod search_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A song's menu acts on the song it was opened on: the Downloads page, read again as a download ends,
+    /// moved it, or took it away.
+    #[test]
+    fn a_menu_finds_its_song_where_the_list_moved_it() {
+        let list = |ids: &[&str]| ids.iter().map(|id| Song { id: (*id).into(), ..Default::default() }).collect::<Vec<_>>();
+        // (the list now, the row the menu was opened on, its song, where it is now)
+        let cases = [
+            (list(&["a", "b", "c"]), 1, "b", Some(1)),
+            (list(&["new", "a", "b", "c"]), 1, "b", Some(2)),
+            (list(&["a", "c"]), 1, "b", None),
+            (list(&["b", "x", "b"]), 2, "b", Some(2)),
+        ];
+        for (songs, row, id, now) in cases {
+            assert_eq!(place_of(&songs, row, id), now, "{id} drawn at {row}");
+        }
+    }
 
     /// The test plugin's song action is on the songs' menus alone, and its page's rows on the devices panel.
     #[test]
@@ -8578,14 +8619,14 @@ pub(crate) mod tests {
                 ]
             }
         };
-        ui.on_song_menu(move |_, _| ModelRc::new(VecModel::from(menu())));
+        ui.on_song_menu(move |_, _, _| ModelRc::new(VecModel::from(menu())));
         let row = |sealed| vec![SongRow { title: "Glass Harbour".into(), sealed, ..Default::default() }];
         ui.set_page_songs(ModelRc::new(VecModel::from(row(false))));
         let did = Rc::new(RefCell::new(Vec::new()));
         let seen = did.clone();
         let weak = ui.as_weak();
         // As the app does: the seal flips and the rows are shown again.
-        ui.on_song(move |list, i, how| {
+        ui.on_song(move |list, i, _, how| {
             seen.borrow_mut().push(format!("song {list} {i} {how}"));
             if how == 0 {
                 sealed.set(!sealed.get());
@@ -8661,7 +8702,7 @@ pub(crate) mod tests {
             // A playlist's rows, which run to the frame's edge (an album's keep a reading width).
             ui.set_page_kind(PageLayout::List);
             let glyphs = lines.iter().filter(|m| m.place == SongPlace::Title).count();
-            ui.on_song_menu(move |_, _| ModelRc::new(VecModel::from(lines.clone())));
+            ui.on_song_menu(move |_, _, _| ModelRc::new(VecModel::from(lines.clone())));
             let row = SongRow { title: title.into(), artist: by.into(), album: on.into(), ..Default::default() };
             ui.set_page_songs(ModelRc::new(VecModel::from(vec![row])));
             ui.show().unwrap();
@@ -9276,12 +9317,12 @@ pub(crate) mod tests {
         let menu = vec![crate::SongGo { kind: 5, title: "Play next".into(), enabled: true, ..Default::default() }];
         let asked = Rc::new(RefCell::new(Vec::new()));
         let seen = asked.clone();
-        ui.on_song_menu(move |list, i| {
+        ui.on_song_menu(move |list, i, _| {
             seen.borrow_mut().push(format!("menu {list} {i}"));
             ModelRc::new(VecModel::from(menu.clone()))
         });
         let seen = asked.clone();
-        ui.on_song(move |list, i, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
+        ui.on_song(move |list, i, _, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
         ui.show().unwrap();
         let settle = || {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
@@ -9335,9 +9376,9 @@ pub(crate) mod tests {
         let seen = did.clone();
         plugins.on_run(move |kind, i, id, title| seen.borrow_mut().push(format!("plugin {kind} {i} {id} {title}")));
         let menu = vec![crate::SongGo { kind: 6, title: "Add to queue".into(), enabled: true, ..Default::default() }];
-        ui.on_song_menu(move |_, _| ModelRc::new(VecModel::from(menu.clone())));
+        ui.on_song_menu(move |_, _, _| ModelRc::new(VecModel::from(menu.clone())));
         let seen = did.clone();
-        ui.on_song(move |list, i, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
+        ui.on_song(move |list, i, _, how| seen.borrow_mut().push(format!("song {list} {i} {how}")));
         ui.show().unwrap();
         let settle = || {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
