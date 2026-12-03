@@ -3,7 +3,7 @@
 //! clock stands still until the test moves it ([`pass`]).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -739,6 +739,52 @@ fn a_picture_that_panics_as_it_is_handed_out_fails_only_its_waiter() {
     // The one worker goes on to the next cover.
     let _next = ask("http://s/next");
     assert_eq!(rx.recv_timeout(STUCK), Ok(Ok(())));
+}
+
+/// A picture whose drop panics once the shared switch is on.
+#[derive(Clone)]
+struct Shaky(Arc<AtomicBool>);
+
+impl Drop for Shaky {
+    fn drop(&mut self) {
+        assert!(!self.0.swap(false, Ordering::SeqCst), "a picture's bug");
+    }
+}
+
+/// Paints [`Shaky`] pictures sharing one switch.
+struct Shakies(Arc<AtomicBool>);
+
+impl Paint for Shakies {
+    type Picture = Shaky;
+
+    fn paint(&self, _: &mut Decoder, _: &[u8], _: u32, _: u32) -> Result<Shaky, DecodeError> {
+        Ok(Shaky(self.0.clone()))
+    }
+
+    fn bytes(_: &Shaky) -> usize {
+        0
+    }
+}
+
+#[test]
+fn a_picture_that_panics_as_it_is_dropped_keeps_its_worker() {
+    let shaky = Arc::new(AtomicBool::new(false));
+    let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(None, 1) }, CoverNet::over(Server::new(200)), Shakies(shaky.clone()));
+    let (in_callback, release) = (mpsc::channel(), mpsc::channel::<()>());
+    let (entered, go) = (in_callback.0, release.1);
+    // The waiter keeps its copy: the worker's own is the one that panics.
+    let _first = loader.request("http://s/first", 8, 8, move |r| {
+        std::mem::forget(r);
+        shaky.store(true, Ordering::SeqCst);
+        entered.send(()).unwrap();
+        go.recv().unwrap();
+    });
+    in_callback.1.recv_timeout(STUCK).expect("the first cover");
+    // Queued while the one worker hands out its cover: no other is hired for it.
+    let (tx, rx) = mpsc::channel();
+    let _next = loader.request("http://s/next", 8, 8, move |r| tx.send(r.is_ok()).unwrap());
+    release.0.send(()).unwrap();
+    assert_eq!(rx.recv_timeout(STUCK), Ok(true), "the next cover answered");
 }
 
 /// Painter counting live worker threads (via a thread-local guard) and `rest` calls; a paint waits while

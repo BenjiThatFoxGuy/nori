@@ -830,6 +830,8 @@ impl<P: Paint> Inner<P> {
             let r = panic::catch_unwind(AssertUnwindSafe(|| result.clone())).unwrap_or_else(|p| Err(Error::Panicked(panic_message(&*p))));
             let _ = panic::catch_unwind(AssertUnwindSafe(move || done(r)));
         }
+        // Nor one that panics as it is dropped: the worker goes back to the queue.
+        let _ = panic::catch_unwind(AssertUnwindSafe(move || drop(result)));
     }
 
     /// Hands flight `job` to a fetch thread, starting one below the limit. A view's cover goes before the
