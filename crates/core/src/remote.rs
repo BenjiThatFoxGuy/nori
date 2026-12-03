@@ -4004,6 +4004,7 @@ impl Remote {
             Op::LyricsTiming { song, dir } => self.client.core.lyrics_retime(crate::ItemKey::own(song), dir),
             op => {
                 // A queue sent here plays here: this is the active device.
+                let replaced = matches!(op, Op::Replace { .. });
                 if let Op::Replace { listen, songs, mix, .. } = &op {
                     // Before the song starts: its ending mixes by the plan it came with.
                     if let Some(m) = mix {
@@ -4015,10 +4016,13 @@ impl Remote {
                     let mut i = self.inner.lock();
                     i.handed_to = None;
                     i.handed_by = i.state_of(from).map(|(s, _)| (from.to_string(), (s.instance, s.seq)));
-                    drop(i);
+                }
+                self.player.apply(op);
+                // Only once the player has the queue: shown before, this device's player would show
+                // what it held before the queue came.
+                if replaced {
                     self.set_active(None, Becomes::Followed);
                 }
-                self.player.apply(op)
             }
         }
         Ok(())
