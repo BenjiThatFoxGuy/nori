@@ -483,6 +483,23 @@ impl<T> Load<T> {
     }
 }
 
+impl<T> Load<Vec<T>> {
+    /// Page `rows` from `offset` into what is listed. While pages follow (`more`), the rows listed after
+    /// it stay until their own page comes: a list read again in place keeps its length, and its cursor its
+    /// row. True when such rows are left, and the next page is to be read now.
+    fn page_in(&mut self, offset: u32, rows: Vec<T>, more: bool) -> bool {
+        let Load::Ready(have) = self else {
+            *self = Load::Ready(rows);
+            return false;
+        };
+        let at = (offset as usize).min(have.len());
+        let end = at + rows.len();
+        let upto = if more { end.min(have.len()) } else { have.len() };
+        have.splice(at..upto, rows);
+        more && have.len() > end
+    }
+}
+
 /// A page opened over the view.
 pub enum Page {
     /// `known`: what the entry that opened it knew, its head until it is read.
@@ -2715,12 +2732,8 @@ impl App {
                 if !l.album_pages.answered(&offset, nori_core::browse::next_album_page(sort, favorites && filter.is_empty(), offset, ALBUM_PAGE, v.len() as u32)) {
                     return self.dirty = false;
                 }
-                match &mut l.albums {
-                    Load::Ready(have) if offset > 0 => {
-                        have.truncate(offset as usize);
-                        have.extend(v);
-                    }
-                    slot => *slot = Load::Ready(v),
+                if l.albums.page_in(offset, v, l.album_pages.more()) {
+                    self.cmds.extend(l.album_pages.ask().map(|offset| Cmd::Load(Req::Albums { sort, favorites, filter: filter.clone(), offset })));
                 }
                 if sort == AlbumSort::ArtistRows {
                     l.album_shelves = nori_core::browse::artist_rows(l.albums.ready().cloned().unwrap_or_default());
@@ -2791,12 +2804,10 @@ impl App {
                 if !self.library.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
                     return self.dirty = false;
                 }
-                match &mut self.library.songs {
-                    Load::Ready(have) if offset > 0 => {
-                        have.truncate(offset as usize);
-                        have.extend(v);
-                    }
-                    slot => *slot = Load::Ready(v),
+                let l = &mut self.library;
+                if l.songs.page_in(offset, v, l.song_pages.more()) {
+                    let filter = l.songs_filter.clone();
+                    self.cmds.extend(l.song_pages.ask().map(|offset| Cmd::Load(Req::Songs { sort: l.song_sort.clone(), starred: l.songs_favorites, filter: filter.clone(), offset })));
                 }
                 self.onto_entries(View::Songs);
             }

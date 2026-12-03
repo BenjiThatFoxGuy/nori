@@ -3781,6 +3781,35 @@ fn the_open_list_keeps_its_place_when_the_index_fills() {
     assert_eq!((a.library.artists_filter.text.as_str(), a.library.artists_sel.at), ("wave", at), "the answer keeps the place");
 }
 
+/// A list scrolled past its first page, read again once the index fills, keeps its rows and its cursor
+/// while each page comes back, the pages it had read asked for in turn.
+#[test]
+fn a_list_read_past_its_first_page_keeps_its_place_when_the_index_fills() {
+    let mut a = app();
+    a.go(View::Songs);
+    let at = |offset| match songs_req() {
+        Req::Songs { sort, starred, filter, .. } => Req::Songs { sort, starred, filter, offset },
+        _ => unreachable!(),
+    };
+    let page = |from: u32, name: &str| (from..from + 100).map(|i| song(&i.to_string(), &format!("{name} {i}"), 100)).collect::<Vec<_>>();
+    a.handle(Msg::Data(at(0), Ok(Data::Songs(page(0, "Old"), false))));
+    key(&mut a, KeyCode::End);
+    assert!(a.cmds.contains(&Cmd::Load(at(100))), "the second page, near the end: {:?}", a.cmds);
+    a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "Old"), false))));
+    a.library.songs_sel.at = 150;
+    a.cmds.clear();
+    a.handle(Msg::Indexed("Offline index: 200 songs".into()));
+    assert!(a.cmds.contains(&Cmd::Load(at(0))), "{:?}", a.cmds);
+    a.cmds.clear();
+    a.handle(Msg::Data(at(0), Ok(Data::Songs(page(0, "New"), false))));
+    let titles = |a: &App| a.library.songs.ready().map(|v| v.iter().map(|s| s.title.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!((titles(&a).len(), a.library.songs_sel.at), (200, 150), "the rows after the first page stay");
+    assert!(a.cmds.contains(&Cmd::Load(at(100))), "the page the cursor is on, read again now: {:?}", a.cmds);
+    a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "New"), false))));
+    assert_eq!(titles(&a)[a.library.songs_sel.at], "New 150");
+    assert_eq!(titles(&a).len(), 200);
+}
+
 /// An API key takes the place of the user and password: their lines go while one is typed.
 #[test]
 fn an_api_key_stands_in_for_the_user_and_password() {
