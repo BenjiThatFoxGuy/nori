@@ -1291,10 +1291,11 @@ fn fetched_covers_waiting_for_a_worker_are_bounded() {
     let loader = Loader::with_paint(Config { memory_bytes: 0, fetches: 1, ..config(None, 2) }, CoverNet::over(server.clone()), Threads::new(Arc::default(), Arc::default()));
     let rig = &loader.inner.test;
     let (tx, rx) = mpsc::channel();
-    let tickets: Vec<_> = (0..5)
+    let url = |i: usize| format!("http://s/{i}");
+    let mut tickets: Vec<_> = (0..5)
         .map(|i| {
             let tx = tx.clone();
-            loader.request(&format!("http://s/{i}"), 8, 8, move |r| tx.send(r).unwrap())
+            Some(loader.request(&url(i), 8, 8, move |r| tx.send(r).unwrap()))
         })
         .collect();
     rig.until(Point::Handed, 5);
@@ -1317,8 +1318,13 @@ fn fetched_covers_waiting_for_a_worker_are_bounded() {
             assert!(!rig.passed.wait_until(&mut p, deadline).timed_out(), "fetched {} covers while the workers painted", server.calls());
         }
     }
+    // A view leaving a fetched cover makes room: the fetch thread takes the fifth.
+    let waiting = loader.inner.jobs.lock().flights.iter().find(|(_, f)| matches!(f.state, FlightState::Fetched { .. })).map(|(job, _)| job.key()).expect("a fetched cover");
+    let left = (0..5).find(|&i| loader.key(&url(i)) == waiting).expect("its view");
+    tickets[left] = None;
+    server.wait_calls(5);
     loader.paint().hold(false);
-    for _ in 0..5 {
+    for _ in 0..4 {
         rx.recv_timeout(STUCK).expect("an answer").expect("the cover");
     }
     drop(tickets);
