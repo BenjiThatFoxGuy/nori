@@ -517,6 +517,31 @@ pub(crate) fn start(
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
 ) -> Result<(), String> {
+    start_opening(dir, profile, output, offline, discovery, Session::open)
+}
+
+/// [`start`] with the engine on the test's `clock`.
+#[cfg(test)]
+pub(crate) fn start_on(
+    dir: &Path,
+    profile: SavedServer,
+    output: Box<dyn AudioOutput>,
+    offline: bool,
+    discovery: Option<Arc<dyn Discovery>>,
+    clock: nori_engine::testing::Virtual,
+) -> Result<(), String> {
+    start_opening(dir, profile, output, offline, discovery, |o| Session::open_on(o, clock))
+}
+
+#[cfg(test)]
+fn start_opening(
+    dir: &Path,
+    profile: SavedServer,
+    output: Box<dyn AudioOutput>,
+    offline: bool,
+    discovery: Option<Arc<dyn Discovery>>,
+    open: impl FnOnce(Open<'_>) -> Result<Session, OpenError>,
+) -> Result<(), String> {
     let mut settings = nori_core::settings_store::Settings::default();
     settings.writer = nori_core::background::Writer::held();
     let queue = Arc::new(nori_core::queue::Session::new(Arc::new(settings)));
@@ -524,7 +549,7 @@ pub(crate) fn start(
         .settings
         .open(&nori_host::db_path(dir))
         .map_err(|e| format!("the database: {e}"))?;
-    start_queue(dir, queue, profile, output, offline, discovery).map_err(String::from)
+    start_queue(dir, queue, profile, output, offline, discovery, open).map_err(String::from)
 }
 
 fn start_queue(
@@ -534,6 +559,7 @@ fn start_queue(
     output: Box<dyn AudioOutput>,
     offline: bool,
     discovery: Option<Arc<dyn Discovery>>,
+    open: impl FnOnce(Open<'_>) -> Result<Session, OpenError>,
 ) -> Result<(), OpenError> {
     if held().is_some() {
         return Err(OpenError::Other("already open".into()));
@@ -541,7 +567,7 @@ fn start_queue(
     let volume = level().clone();
     let out: Out = Arc::new(enqueue);
     let http = Http::in_use(&profile, &queue.settings.prefs(|p| p.servers.clone()), dir);
-    let session = Session::open(Open {
+    let session = open(Open {
         queue,
         data: dir,
         member_net: Arc::new(http.member_net()),
@@ -601,7 +627,7 @@ fn open_saved(dir: &Path, server_id: &str) -> Result<(), OpenError> {
         nori_core::cert::forget_unused_client_certs(&dir.to_string_lossy(), servers);
     }
     let profile = saved(&prefs, server_id).ok_or_else(|| "no saved server".to_string())?;
-    start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)))?;
+    start_queue(dir, queue, profile, device_output()?, false, Some(Arc::new(crate::remote::Bonjour)), Session::open)?;
     if BACKGROUND.load(Ordering::Relaxed) {
         with_session(|s| s.in_sight(false));
     }
@@ -1029,6 +1055,49 @@ mod tests {
         r
     }
 
+    /// The first report since `from` of `kind` that `pred` takes, if one came; an error fails the test.
+    fn seen(from: usize, kind: i32, pred: impl Fn(&Rec) -> bool) -> Option<Rec> {
+        let got = SINK.get().unwrap().got.lock().unwrap();
+        let r = got.iter().skip(from).find(|r| r.kind == REPORT_ERROR || (r.kind == kind && pred(r)))?.clone();
+        assert_ne!(r.kind, REPORT_ERROR, "{}", r.text);
+        Some(r)
+    }
+
+    /// The simulated audio unit and the session's engine on one clock that moves only when the test steps
+    /// it: music plays as fast as the engine gives it, and stands still while the test does anything else.
+    struct Unit {
+        time: nori_engine::testing::Stepper<crate::output::sim::Unit>,
+        sim: crate::output::sim::Sim,
+        render: std::sync::Arc<crate::output::Render>,
+    }
+
+    impl Unit {
+        /// The unit, the output over it, and the clock the session's engine runs on ([`super::start_on`]).
+        fn new() -> (Unit, crate::IosOutput<crate::output::sim::Ticks>, nori_engine::testing::Virtual) {
+            use crate::output::sim::{Sim, Ticks};
+            let (sim, clock) = (Sim::new(), nori_engine::testing::Virtual::default());
+            let out = crate::IosOutput::new(Box::new(sim.clone()), Ticks(clock.clone()));
+            let device = crate::output::sim::Unit { sim: sim.clone(), render: out.render.clone(), next_ns: 0 };
+            let time = nori_engine::testing::Stepper::new(clock.clone(), std::sync::Arc::new(parking_lot::Mutex::new(device)));
+            (Unit { time, sim, render: out.render.clone() }, out, clock)
+        }
+
+        /// Steps the clock until `ready`.
+        fn play_until(&self, what: &str, ready: impl Fn() -> bool) {
+            let deadline = Instant::now() + nori_testdir::STUCK;
+            while !ready() {
+                assert!(Instant::now() < deadline, "waited for {what}");
+                self.time.step();
+            }
+        }
+
+        /// The music heard so far, ms.
+        fn heard_ms(&self) -> i64 {
+            let now_us = (self.time.clock.now_ns() / 1_000) as u64;
+            self.sim.heard(&self.render, now_us) as i64 * 1_000 / 44_100
+        }
+    }
+
     fn song_of(from: usize, id: &str, index: i32) -> Rec {
         let r = expect(from, REPORT_SONG, |r| r.id == id);
         assert_eq!((r.id.as_str(), r.index), (id, index));
@@ -1136,8 +1205,8 @@ mod tests {
         PAGES.get_or_init(|| (Mutex::new(Vec::new()), Condvar::new()));
         let dir = nori_testdir::TempDir::new("ios-offline-album");
         let _close = Close;
-        // The file plays as fast as the engine gives it music: the song's end waits for no real time.
-        super::start(dir.path(), profile(), Box::new(WavOutput::new(dir.path().join("heard.wav"), 1_000.0)), true, None).unwrap();
+        let (unit, out, clock) = Unit::new();
+        super::start_on(dir.path(), profile(), Box::new(out), true, None, clock).unwrap();
         let songs: Vec<Song> = [("a", 1), ("c", 3)].map(|(id, track)| Song {
             album_id: Some("album".into()), album: "Offline album".into(), cover_art: Some("cover".into()),
             track, duration: 2, ..song(id)
@@ -1189,8 +1258,9 @@ mod tests {
         let at = mark();
         nori_ios_tap_song(album["list"].as_u64().expect("the album's songs are kept"), 1);
         song_of(at, "c", 1);
-        expect(at, REPORT_STATE, |r| r.state == STATE_PLAYING);
-        expect(at, REPORT_STATE, |r| r.state == super::STATE_ENDED);
+        unit.play_until("the song's end", || seen(at, REPORT_STATE, |r| r.state == super::STATE_ENDED).is_some());
+        assert!(seen(at, REPORT_STATE, |r| r.state == STATE_PLAYING).is_some());
+        assert!(unit.heard_ms() >= 1_900, "downloaded audio reached the output: {} ms", unit.heard_ms());
         // With none of it downloaded any more, the page is the album's own: here its stored copy.
         let stored = r#"{"subsonic-response":{"status":"ok","album":{"id":"album","name":"Offline album","song":[{"id":"a","title":"a"},{"id":"b","title":"b"},{"id":"c","title":"c"}]}}}"#;
         super::with_session(|s| {
@@ -1203,8 +1273,6 @@ mod tests {
         let ids: Vec<&str> = album["sections"][0]["items"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["a", "b", "c"], "{album}");
         super::close();
-        let heard = std::fs::read(dir.path().join("heard.wav")).unwrap();
-        assert!(heard[44..].iter().any(|&b| b != 0), "downloaded audio reached the output");
         unsafe { nori_ios_on_page(None); }
     }
 
@@ -1379,7 +1447,7 @@ mod tests {
         let pass = nori_core::remote::JamPass { url: "http://127.0.0.1:9".into(), api_key: nori_remote::guest_key("k"), kind: Default::default() };
         let guest = nori_host::jam_joined(&queue.settings, pass, "Jam");
         queue.settings.writer.flush();
-        super::start_queue(dir.path(), queue.clone(), guest, Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None).unwrap();
+        super::start_queue(dir.path(), queue.clone(), guest, Box::new(WavOutput::new(dir.path().join("heard.wav"), 2.0)), true, None, nori_host::session::Session::open).unwrap();
 
         let json = |p: *mut std::ffi::c_char| -> serde_json::Value {
             let v = serde_json::from_str(unsafe { CStr::from_ptr(p) }.to_str().unwrap()).unwrap();
@@ -1440,50 +1508,25 @@ mod tests {
         fn jam_ended(&self, _: Option<String>) {}
     }
 
-    /// The iPod's session as a device of the account, on the simulated audio unit called back in real time,
-    /// and a phone controlling it over the network: it starts the iPod playing, and the playhead it mirrors
-    /// is the place the iPod's listener hears.
+    /// The iPod's session as a device of the account, and a phone controlling it over the network: it
+    /// starts the iPod playing, pauses it, sets its volume and marks, and the mirror follows the iPod.
+    /// That the place the iPod says is the place its listener hears is `a_deep_output_says_the_place_heard`
+    /// (output.rs); that a mirror runs on from when the place was heard there is core's
+    /// `a_mirrored_playhead_runs_on_from_when_it_was_heard_there`.
     #[test]
     fn a_phone_controls_the_ipod_and_mirrors_the_place_heard() {
-        use crate::output::sim::Sim;
-        use crate::output::{Clock, HostClock};
         use nori_core::remote::wire::{DeviceKind, Op};
         use nori_core::remote::{Remote, RemoteMe};
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
         use std::sync::Arc;
 
         let _one = one_session();
         hear_reports();
         let dir = nori_testdir::TempDir::new("ios-remote");
         let _close = Close;
-        let sim = Sim::new();
-        let out = crate::IosOutput::new(Box::new(sim.clone()), HostClock);
-        let render = out.render.clone();
+        let (unit, out, clock) = Unit::new();
         let announced = Arc::new(Announced::default());
-        super::start(dir.path(), profile(), Box::new(out), false, Some(announced.clone())).unwrap();
-        // The audio unit, calling back a buffer ahead of each one it plays.
-        let stop = Arc::new(AtomicBool::new(false));
-        let (played_to, played) = std::sync::mpsc::channel();
-        // When the next buffer is due: every one due before has been called back for. A unit running late
-        // catches up, each buffer stamped with when it was due, as the hardware would have played it.
-        let reached = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let unit = {
-            let (sim, render, stop, reached) = (sim.clone(), render.clone(), stop.clone(), reached.clone());
-            std::thread::spawn(move || {
-                let mut due = HostClock.now_us();
-                while !stop.load(Ordering::Relaxed) {
-                    let now = HostClock.now_us();
-                    if now < due {
-                        std::thread::sleep(Duration::from_micros(due - now));
-                        continue;
-                    }
-                    sim.callback(&render, due);
-                    due += sim.period_us(&render);
-                    reached.store(due, Ordering::Release);
-                    let _ = played_to.send(());
-                }
-            })
-        };
+        super::start_on(dir.path(), profile(), Box::new(out), false, Some(announced.clone()), clock).unwrap();
         let songs = vec![Song { duration: 60, ..song("a") }];
         downloaded(&songs, 60);
         let ipod = {
@@ -1516,35 +1559,28 @@ mod tests {
                 assert!(news.recv_timeout(left).is_ok(), "waited for {what}");
             }
         };
-        // What the iPod's listener heard changes with each buffer the audio unit plays, not with news.
-        let heard_until = |what: &str, ready: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + nori_testdir::STUCK;
-            while !ready() {
-                let left = deadline.saturating_duration_since(Instant::now());
-                assert!(played.recv_timeout(left).is_ok(), "waited for {what}");
-            }
-        };
         until("the iPod listed", &|r| r.devices().iter().any(|d| d.id == ipod && d.name == "iPod touch"));
         phone.clone().pick(Some(ipod.clone()));
         until("the iPod mirrored", &|r| r.active().is_some());
-        phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None });
 
-        let heard_ms = || sim.heard(&render, HostClock.now_us()) as i64 * 1_000 / 44_100;
-        // What the listener heard by `t`, once the unit has called back for every buffer due by then.
-        let heard_at = |t: u64| {
-            heard_until("the audio unit past the read", &|| reached.load(Ordering::Acquire) > t);
-            sim.heard(&render, t) as i64 * 1_000 / 44_100
-        };
-        until("the iPod playing", &|r| r.active().is_some_and(|m| m.playing));
-        heard_until("three seconds heard", &|| heard_ms() > 3_000);
-        for _ in 0..5 {
-            let _ = news.recv_timeout(Duration::from_millis(300));
-            let m = phone.active().expect("still mirrored");
-            // The place heard, read on either side of the phone's, bounds it whatever runs in between.
-            let (t_before, shown, t_after) = (HostClock.now_us(), m.position_now(), HostClock.now_us());
-            let (before, after) = (heard_at(t_before), heard_at(t_after));
-            assert!(before - 20 <= shown && shown <= after + 20, "the phone shows {shown} ms, {before}..{after} ms heard on the iPod");
-        }
+        // A queue handed over paused: the place shown is the iPod's word alone, and stands still.
+        let at = mark();
+        phone.clone().send(ipod.clone(), Op::Replace { songs, index: 0, position_ms: 12_000, play: false, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None });
+        // The song moves only while the test steps the clock: it steps while a command travels only with the
+        // iPod paused, and while playing only up to what it waits for.
+        unit.play_until("the queue handed over", || seen(at, REPORT_SONG, |r| r.id == "a").is_some());
+        until("the iPod's place mirrored", &|r| r.active().is_some_and(|m| m.at == Some(0) && !m.playing && m.position_now() == 12_000));
+        let at = mark();
+        phone.clone().send(ipod.clone(), Op::Play);
+        unit.play_until("a second heard", || seen(at, REPORT_STATE, |r| r.state == STATE_PLAYING).is_some() && unit.heard_ms() >= 1_000);
+        let at = mark();
+        phone.clone().send(ipod.clone(), Op::Pause);
+        expect(at, REPORT_STATE, |r| r.state == STATE_PAUSED);
+        // Moved on the iPod itself, the phone shows the place the iPod says.
+        let at = mark();
+        super::nori_ios_seek(30_000);
+        unit.play_until("the iPod's own seek", || seen(at, REPORT_POSITION, |r| r.ms == 30_000).is_some());
+        until("the iPod's own seek mirrored", &|r| r.active().is_some_and(|m| !m.playing && m.position_now() == 30_000));
 
         // The volume: set from the phone, the app is told to set the system's; moved by the iPod's own
         // buttons, the phone sees it.
@@ -1566,22 +1602,24 @@ mod tests {
 
         let at = mark();
         phone.clone().send(ipod.clone(), Op::Seek { ms: 59_000 });
-        expect(at, REPORT_STATE, |r| r.state == super::STATE_ENDED);
+        unit.play_until("the phone's seek", || seen(at, REPORT_POSITION, |r| r.ms >= 59_000).is_some());
+        let at = mark();
+        phone.clone().send(ipod.clone(), Op::Play);
+        unit.play_until("the song's end", || seen(at, REPORT_STATE, |r| r.state == super::STATE_ENDED).is_some());
         let next_album = Song { duration: 1, album_id: Some("next-album".into()), ..song("b") };
         downloaded(std::slice::from_ref(&next_album), 1);
-        let heard_before = heard_ms();
+        let heard_before = unit.heard_ms();
         let at = mark();
         phone.clone().send(ipod.clone(), Op::Replace {
             songs: vec![next_album], index: 0, position_ms: 0, play: true, order: None, shuffle: false, repeat: 0, transfer: None, listen: None, mix: None,
         });
-        expect(at, REPORT_SONG, |r| r.id == "b");
-        heard_until("the new remote album heard after the old one ended", &|| heard_ms() >= heard_before + 500);
+        unit.play_until("the new remote album heard after the old one ended", || {
+            seen(at, REPORT_SONG, |r| r.id == "b").is_some() && unit.heard_ms() >= heard_before + 500
+        });
 
         // The iPod first: its door closing answers the phone's held poll.
         super::close();
         phone.clone().stop();
-        stop.store(true, Ordering::Relaxed);
-        unit.join().unwrap();
     }
 
     /// A request the server holds leaves the session free for the doors the main thread calls.

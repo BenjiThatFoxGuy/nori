@@ -69,7 +69,7 @@ enum Ended {
     GivenUp,
 }
 
-/// [`Http`] telling how each held poll ended.
+/// [`Http`] telling how each held poll ended, its own timeout longer than the test waits.
 struct Watched {
     http: Arc<Http>,
     ended: Mutex<Sender<Ended>>,
@@ -96,8 +96,12 @@ impl Transport for Watched {
         self.send(Exchange { url, timeout_ms, ..Default::default() }).await
     }
 
-    async fn send(&self, request: Exchange) -> Result<TransportResponse, TransportError> {
-        let polling = Polling(request.url.contains("hold=1").then_some(&self.ended));
+    async fn send(&self, mut request: Exchange) -> Result<TransportResponse, TransportError> {
+        let held = request.url.contains("hold=1");
+        if held {
+            request.timeout_ms = 10 * STUCK.as_millis() as u32;
+        }
+        let polling = Polling(held.then_some(&self.ended));
         let answer = self.http.send(request).await;
         polling.returned();
         answer
@@ -136,8 +140,8 @@ fn stopping_ends_a_held_poll_at_once() {
     remote.clone().watch(true);
     assert_eq!(heard.recv_timeout(STUCK), Ok(Heard::Held));
 
-    // The relay never answers the held poll, so it ends early only by being given up; on its own it
-    // would come back only after its timeout.
+    // The relay never answers the held poll, and its timeout is longer than the test waits: only being
+    // given up ends it.
     let (done_to, done) = channel();
     std::thread::spawn(move || {
         remote.stop();

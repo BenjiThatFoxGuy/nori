@@ -4257,13 +4257,13 @@ impl App {
         let Some(song) = &self.song else { return };
         let len = song.duration as i64 * 1000;
         let to = (self.now.position(now) + delta).clamp(0, (len - 1000).max(0));
-        self.sought(to);
+        self.sought(to, now);
     }
 
-    /// Seeks to `to`, shown at once (the engine's status says it from the seek on).
-    fn sought(&mut self, to: i64) {
+    /// Seeks to `to`, shown at once from `at` (the engine's status says it from the seek on).
+    fn sought(&mut self, to: i64, at: Instant) {
         self.now.position_ms = to;
-        self.now.at = Instant::now();
+        self.now.at = at;
         self.cmds.push(Cmd::Seek(to));
     }
 
@@ -5477,9 +5477,10 @@ impl App {
             Action::Bottom => self.lyrics_sel = Some(len.saturating_sub(1)),
             Action::Open if l.pick.lyrics.synced => {
                 let to = l.clock.tap(at);
+                let now = Instant::now();
                 self.lyrics_sel = None;
-                self.sought(to);
-                self.lyrics_wake = Some(Instant::now());
+                self.sought(to, now);
+                self.lyrics_wake = Some(now);
             }
             _ => {}
         }
@@ -5628,7 +5629,7 @@ impl App {
                 None => self.dirty = false,
             },
             MouseEventKind::Up(MouseButton::Left) => match self.drag.take() {
-                Some(Drag::Seek(s)) => self.seek_share(s),
+                Some(Drag::Seek(s)) => self.seek_share(s, at),
                 Some(Drag::Volume | Drag::Band(_)) => {}
                 None => self.dirty = false,
             },
@@ -5650,10 +5651,10 @@ impl App {
         }
     }
 
-    fn seek_share(&mut self, share: f32) {
+    fn seek_share(&mut self, share: f32, at: Instant) {
         let Some(song) = &self.song else { return };
         let to = (song.duration as f32 * 1000.0 * share) as i64;
-        self.sought(to);
+        self.sought(to, at);
     }
 
     fn scroll(&mut self, l: ListRef, d: isize) {
