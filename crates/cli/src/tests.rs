@@ -1201,14 +1201,14 @@ fn seeking() {
     let mut a = app();
     a.go(View::Songs);
     a.song = Some(song("1", "One", 200));
-    a.now = crate::app::Now { state: State::Playing, position_ms: 10_000, at: moment(), ..Default::default() };
+    a.now = crate::app::Now { state: State::Playing, position_ms: 10_000, at: moment() - Duration::from_secs(5), ..Default::default() };
     // A click in the middle of the seek bar.
     draw(&mut a, 160, 30);
     let bar = hit_rect(&a, Hit::Seek);
     click(&mut a, bar.x + bar.width / 2, bar.y);
     let Some(&Cmd::Seek(ms)) = a.cmds.last() else { panic!("{:?}", a.cmds) };
     assert!((ms - 100_000).abs() < 3_000, "the middle of the bar: {ms}");
-    assert_eq!(a.now.position(a.now.at), ms, "shown at once");
+    assert_eq!((a.now.position_ms, a.now.at), (ms, moment()), "shown at once, from the click");
     let later = moment() + Duration::from_secs(1);
     a.follow_now(crate::app::Now { state: State::Playing, position_ms: 120_000, at: later, ..Default::default() });
     assert_eq!(a.now.position(later), 120_000);
@@ -1726,7 +1726,7 @@ fn idle() {
 #[test]
 fn clock_wakes_only_where_drawn() {
     let mut a = app();
-    let now = Instant::now();
+    let now = moment();
     a.now = crate::app::Now { state: State::Playing, position_ms: 12_300, at: now, fading_until: None, speed: 1.0, mixing: false, mix_out: None, buffering: false };
     a.song = Some(Song { id: "s".into(), title: "Song".into(), duration: 200, ..Default::default() });
     // Home is still read: past the quick-load time its placeholders are drawn, and nothing more wakes for them.

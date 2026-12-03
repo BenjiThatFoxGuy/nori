@@ -455,8 +455,9 @@ impl Session {
         Ok((s, Driven { engine, player, analyses, measured: 0 }))
     }
 
-    #[cfg(test)]
-    fn open_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, OpenError> {
+    /// [`Session::open`] with the engine on `clock`: a test's, which moves only when the test moves it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn open_on<C: nori_engine::Clock + Sync>(o: Open, clock: C) -> Result<Session, OpenError> {
         Self::open_with(o, false, |library, app, queue, output, config, events| Engine::start_on(library, app, queue, output, None, config, clock, events))
     }
 
