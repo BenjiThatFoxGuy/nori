@@ -26,6 +26,8 @@ pub(super) enum Point {
     Handed,
     /// A fetch thread queued the cover it fetched for decoding.
     Fetched,
+    /// A worker is ending.
+    Leaving,
 }
 
 /// The loader's side of a test: the points reached, the point held, and a clock that moves only when the
@@ -40,7 +42,7 @@ pub(super) struct Rig {
 
 #[derive(Default)]
 struct Points {
-    reached: [usize; 2],
+    reached: [usize; 3],
     held: Option<Point>,
 }
 
@@ -648,12 +650,19 @@ fn panic_fails_only_that_cover() {
     drop(loader);
 }
 
-/// Painter counting live worker threads (via a thread-local guard) and `rest` calls; each paint waits
-/// while `held`.
+/// Painter counting live worker threads (via a thread-local guard) and `rest` calls; a paint waits while
+/// held: every one, or those at one width.
 struct Threads {
     alive: Arc<Count>,
     rests: Arc<AtomicUsize>,
-    held: Arc<(Mutex<bool>, Condvar)>,
+    held: Arc<(Mutex<Held>, Condvar)>,
+}
+
+/// Which paints wait: every one, or those at one width.
+#[derive(Default)]
+struct Held {
+    all: bool,
+    width: Option<u32>,
 }
 
 impl Threads {
@@ -662,7 +671,12 @@ impl Threads {
     }
 
     fn hold(&self, on: bool) {
-        *self.held.0.lock() = on;
+        self.held.0.lock().all = on;
+        self.held.1.notify_all();
+    }
+
+    fn hold_width(&self, width: Option<u32>) {
+        self.held.0.lock().width = width;
         self.held.1.notify_all();
     }
 }
@@ -682,7 +696,7 @@ thread_local! {
 impl Paint for Threads {
     type Picture = ();
 
-    fn paint(&self, _: &mut Decoder, _: &[u8], _: u32, _: u32) -> Result<(), DecodeError> {
+    fn paint(&self, _: &mut Decoder, _: &[u8], width: u32, _: u32) -> Result<(), DecodeError> {
         ALIVE.with_borrow_mut(|a| {
             if a.is_none() {
                 self.alive.add(1);
@@ -690,7 +704,7 @@ impl Paint for Threads {
             }
         });
         let mut held = self.held.0.lock();
-        while *held {
+        while held.all || held.width == Some(width) {
             self.held.1.wait(&mut held);
         }
         Ok(())
@@ -836,6 +850,44 @@ fn resting() {
     }
 }
 
+/// A cover fetched as the last worker of a hidden loader leaves is still decoded: the worker leaving
+/// makes room for another.
+#[test]
+fn a_cover_fetched_as_its_last_worker_leaves_is_decoded() {
+    let server = Server::new(200);
+    server.hold();
+    let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(None, 1) }, CoverNet::over(server.clone()), Threads::new(Arc::default(), Arc::default()));
+    loader.show(false);
+    let rig = &loader.inner.test;
+    rig.hold(Point::Leaving);
+    let (tx, rx) = mpsc::channel();
+    let _ticket = loader.request(PHOTO, 8, 8, move |r| tx.send(r.is_ok()).unwrap());
+    // Its worker handed it to a fetch thread, found nothing else to do and is ending.
+    rig.until(Point::Leaving, 1);
+    server.release();
+    let got = rx.recv_timeout(STUCK);
+    rig.open();
+    assert_eq!(got, Ok(true), "the cover was never decoded");
+}
+
+/// A worker waiting while one from before a rest still paints rests once that one has left.
+#[test]
+fn a_worker_left_alone_after_a_rest_rests() {
+    let (alive, rests) = (Arc::new(Count::default()), Arc::new(AtomicUsize::new(0)));
+    let loader = Loader::with_paint(Config { memory_bytes: 0, ..config(None, 2) }, CoverNet::over(Server::new(200)), Threads::new(alive.clone(), rests.clone()));
+    loader.paint().hold_width(Some(9));
+    let _old = loader.request("http://s/old", 9, 9, |_| {});
+    alive.until(|n| n == 1);
+    loader.rest();
+    // A worker of the new generation serves this one and waits, the old one still painting.
+    loader.load("http://s/new", 8, 8).unwrap();
+    assert_eq!(alive.get(), 2);
+    loader.paint().hold_width(None);
+    until_resting(&loader);
+    pass(&loader, IDLE);
+    until(&alive, 0);
+    assert_eq!(rests.load(Ordering::SeqCst), 2);
+}
 
 #[test]
 fn a_kept_only_request_never_asks_the_server() {
