@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/norifm/nori/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/norifm/nori?style=flat-square&label=release&color=b64d1d"></a>
+  <a href="https://github.com/BenjiThatFoxGuy/nori/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/BenjiThatFoxGuy/nori?style=flat-square&label=release&color=b64d1d"></a>
   <img alt="Android · Android TV · Windows · macOS · Linux · terminal · iPod" src="https://img.shields.io/badge/Android%20%C2%B7%20Android%20TV%20%C2%B7%20Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20terminal%20%C2%B7%20iPod-555?style=flat-square">
   <a href="LICENSE"><img alt="AGPL-3.0-or-later" src="https://img.shields.io/badge/license-AGPL--3.0--or--later-555?style=flat-square"></a>
 </p>
@@ -53,7 +53,7 @@ when it makes sense.
 
 ## Install
 
-Every file is on the [latest release](https://github.com/norifm/nori/releases/latest). The
+Every file is on the [latest release](https://github.com/BenjiThatFoxGuy/nori/releases/latest). The
 [download page](https://norifm.com/#download) picks the right one for you.
 
 | Platform | Requires | File |
@@ -62,7 +62,7 @@ Every file is on the [latest release](https://github.com/norifm/nori/releases/la
 | Windows | x86-64 | `nori-desktop-<version>-windows-x86_64.zip`, or `nori-cli-…` for the terminal app |
 | macOS and Linux | x86-64 or ARM64 | `.dmg`, `.deb`, AppImage, Flatpak or an archive |
 | iPod touch, 6th generation | iOS 12.2 or later, jailbroken | `nori-ipod-<version>.ipa` |
-| Web (Docker) | Docker, modern browser | `ghcr.io/norifm/nori-web:latest` |
+| Web (Docker) | Docker, modern browser | `ghcr.io/benjithfoxguy/nori-web:latest` |
 
 On Android, take `armeabi-v7a` for 32-bit phones and TV boxes, and `x86_64` for emulators and
 Chromebooks. The [install guide](https://norifm.com/docs/start/install/#windows-macos-and-linux) covers
@@ -87,7 +87,7 @@ or the system libraries of the desktop app. [Building](docs/developers/building.
 - [User docs](https://norifm.com/docs/), at norifm.com
 - [Developer docs](docs/developers/README.md), in this repository
 - [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md)
-- [Changelog](CHANGELOG.md) and [Issues](https://github.com/norifm/nori/issues)
+- [Changelog](CHANGELOG.md) and [Issues](https://github.com/BenjiThatFoxGuy/nori/issues)
 
 ## License
 
