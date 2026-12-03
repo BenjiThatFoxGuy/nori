@@ -23,7 +23,6 @@ mod support;
 mod sung;
 mod words;
 
-use nori_core::settings::SavedServer;
 use nori_host::desktop::instance::Claim;
 
 use nori_desktop_ui::*;
@@ -65,7 +64,9 @@ fn main() -> Result<(), String> {
     std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
     // One app per data directory, holding its lock: a later launch shows the running app's window and
     // ends. `held` keeps the directory until main returns.
-    let held = match nori_host::desktop::instance::claim(&data) {
+    // A server given on the command line is added if new, and made active, here or in the running app.
+    let given = url.zip(user).map(|(url, user)| nori_host::GivenServer { url, user, password });
+    let held = match nori_host::desktop::instance::claim(&data, given.as_ref()) {
         Ok(Claim::Held(held)) => held,
         Ok(Claim::Shown) => return Ok(()),
         Ok(Claim::Unanswered) => return Err(format!("nori is running on {} and did not answer", data.display())),
@@ -73,25 +74,17 @@ fn main() -> Result<(), String> {
     };
     nori_host::keep_log(&data);
     let root = std::sync::Arc::new(nori_host::desktop::Root::new(&data));
-    let mut prefs = root.open_settings().map_err(|e| format!("the settings: {e}"))?;
+    let prefs = root.open_settings().map_err(|e| format!("the settings: {e}"))?;
     i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
-    // A server given on the command line is added if new, and made active.
-    if let (Some(url), Some(user)) = (url, user) {
-        let found = prefs.servers.iter().find(|s| s.url == url && s.user == user).map(|s| s.id.clone());
-        let id = found.unwrap_or_else(|| {
-            let s = SavedServer { id: nori_core::settings::new_server_id(), url: url.clone(), user: user.clone(), password: password.clone(), ..Default::default() };
-            prefs.servers.push(s.clone());
-            s.id
-        });
-        prefs.servers.iter_mut().filter(|s| s.id == id && !password.is_empty()).for_each(|s| s.password = password.clone());
-        root.app.settings.put(prefs);
-        nori_host::profile_picked(&root.app.settings, &id);
+    if let Some(given) = &given {
+        nori_host::server_given(&root.app.settings, given);
     }
     let compositor = compositor::install()?;
-    held.serve(compositor.shower());
+    let shower = compositor.shower();
     let ui = AppWindow::new().map_err(|e| e.to_string())?;
     // Held for the whole run: the exit hook only has a weak handle.
     let _app = app::start(&ui, root, compositor);
+    app::serve_launches(&_app, &held, shower);
     #[cfg(all(feature = "test-control", unix))]
     let _control = control_socket.map(|path| control::start(path, ui.as_weak())).transpose()?;
     ui.run().map_err(|e| e.to_string())
