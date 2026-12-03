@@ -2544,10 +2544,7 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     struct Joined {
         key: String,
     }
-    // The door checks the join's signature against its own clock: this device's remote's, as its other
-    // LAN requests are signed.
-    let wall_ms = remote.as_ref().map_or_else(db::now_ms, |r| r.tasks.unix_ms());
-    if let Some(own) = own_invite(settings, remote, link.clone()) {
+    if let Some(own) = own_invite(settings, remote.clone(), link.clone()) {
         return Ok(own);
     }
     let (servers, invite) = nori_remote::parse_invite(&link).ok_or(JamError::InvalidInvite)?;
@@ -2560,6 +2557,9 @@ pub async fn jam_join(transport: Arc<dyn Transport>, settings: Arc<Settings>, re
     if let Some(local) = local {
         // The host's kind rides after the secret ([`Remote::open_lan_jam`]); the door knows the secret alone.
         let (secret, kind) = local.split_once('~').map_or((local, None), |(s, k)| (s, crate::settings::ServerKind::from_id(k)));
+        // The door checks the join's signature against its own clock: this device's remote's, as its
+        // other LAN requests are signed, read as it is signed.
+        let wall_ms = remote.as_ref().map_or_else(db::now_ms, |r| r.tasks.unix_ms());
         let target = lan::signed(secret, "GET", &lan::target("noriRemote.join", &[("name".into(), name), ("nonce".into(), nonce.clone())]), b"", wall_ms);
         // The host's door at each of its addresses, those on this device's networks first, until one answers.
         let doors = lan::door_order(servers.iter().filter_map(|s| s.strip_prefix("http://")?.trim_end_matches('/').parse().ok()), &own_nets());
@@ -4004,6 +4004,7 @@ impl Remote {
             Op::LyricsTiming { song, dir } => self.client.core.lyrics_retime(crate::ItemKey::own(song), dir),
             op => {
                 // A queue sent here plays here: this is the active device.
+                let replaced = matches!(op, Op::Replace { .. });
                 if let Op::Replace { listen, songs, mix, .. } = &op {
                     // Before the song starts: its ending mixes by the plan it came with.
                     if let Some(m) = mix {
@@ -4015,10 +4016,13 @@ impl Remote {
                     let mut i = self.inner.lock();
                     i.handed_to = None;
                     i.handed_by = i.state_of(from).map(|(s, _)| (from.to_string(), (s.instance, s.seq)));
-                    drop(i);
+                }
+                self.player.apply(op);
+                // Only once the player has the queue: shown before, this device's player would show
+                // what it held before the queue came.
+                if replaced {
                     self.set_active(None, Becomes::Followed);
                 }
-                self.player.apply(op)
             }
         }
         Ok(())
