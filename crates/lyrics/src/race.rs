@@ -616,7 +616,7 @@ pub async fn lookup(
         Asked::Service(s) => memory.failures.lock().resting(s, &keys[rank], now),
         Asked::Plugin(_) => false,
     };
-    let now = Instant::now();
+    let now = services::now();
     for (rank, key) in keys.iter().enumerate() {
         if race.answered(rank) || race.entries[rank].best <= server_timing {
             continue;
@@ -704,7 +704,7 @@ async fn ask(transport: &dyn Transport, cache: &dyn LyricsCache, lookup: &Lyrics
             None
         }
         (Lookup::Failed, Asked::Service(service)) => {
-            shared.memory.failures.lock().failed(service, key.to_string(), Instant::now());
+            shared.memory.failures.lock().failed(service, key.to_string(), services::now());
             None
         }
         // The device was offline (or a plugin's call failed): asked again the next time, not rested.
@@ -1264,6 +1264,9 @@ mod tests {
         // Another client's lookups remember nothing of it.
         run_remembering(&web, &cache, &s, (false, false), &l, &LyricsMemory::default());
         assert_eq!(web.asked().len(), 2, "each client its own memory");
+        crate::services::tests::pass(FAILED_REST);
+        run_remembering(&web, &cache, &s, (false, false), &l, &memory);
+        assert_eq!(web.asked().len(), 3, "asked again once the song's rest is over");
     }
 
     #[test]

@@ -1786,7 +1786,8 @@ pub enum Button {
     CloseRepair,
 }
 
-/// Layout facts from the last frame: the full player's panel width, and whether a clock shows.
+/// Layout facts from the last frame: the full player's panel width, whether a clock shows, and the
+/// playhead it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
     /// The panel's width inside its margins.
@@ -1797,11 +1798,13 @@ pub struct Shown {
     /// the quick-load time, so they are drawn.
     pub sketched: bool,
     pub sketch_due: bool,
+    /// Where the song is at the frame's time, ms.
+    pub position_ms: i64,
 }
 
 impl Default for Shown {
     fn default() -> Self {
-        Shown { panel_w: 37, clock: true, sketched: false, sketch_due: false }
+        Shown { panel_w: 37, clock: true, sketched: false, sketch_due: false, position_ms: 0 }
     }
 }
 
@@ -2390,7 +2393,7 @@ impl App {
     fn take(&mut self, msg: Msg) {
         match msg {
             Msg::Key(k) => self.key(k),
-            Msg::Mouse(m) => self.mouse_event(m),
+            Msg::Mouse(m, at) => self.mouse_event(m, at),
             Msg::Paste(text) => self.paste(&text),
             Msg::Resize => {}
             // Regaining focus redraws; the runner decides whether fully.
@@ -5603,7 +5606,7 @@ impl App {
         self.hits.iter().rev().find(|(r, _)| r.contains(Position { x: col, y: row })).map(|(_, h)| *h)
     }
 
-    fn mouse_event(&mut self, m: MouseEvent) {
+    fn mouse_event(&mut self, m: MouseEvent, at: Instant) {
         if !self.mouse {
             self.dirty = false;
             return;
@@ -5614,8 +5617,8 @@ impl App {
                     self.dirty = false;
                     return;
                 };
-                let again = self.last_click.is_some_and(|(last, t)| last == h && t.elapsed() < Duration::from_millis(500));
-                self.last_click = Some((h, Instant::now()));
+                let again = self.last_click.is_some_and(|(last, t)| last == h && at.saturating_duration_since(t) < Duration::from_millis(500));
+                self.last_click = Some((h, at));
                 self.click(h, m.column, m.row, again);
             }
             MouseEventKind::Drag(MouseButton::Left) => match self.drag {

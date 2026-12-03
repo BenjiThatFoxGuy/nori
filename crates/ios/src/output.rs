@@ -720,6 +720,16 @@ pub(crate) mod sim {
     #[derive(Clone)]
     pub(crate) struct Sim(Arc<Mutex<State>>);
 
+    /// A clock the test sets.
+    #[derive(Clone, Default)]
+    pub(crate) struct Manual(pub Arc<AtomicU64>);
+
+    impl Clock for Manual {
+        fn now_us(&self) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
     impl Sim {
         pub(crate) fn new() -> Sim {
             Sim(Arc::new(Mutex::new(State {
@@ -861,22 +871,13 @@ pub(crate) mod sim {
 
 #[cfg(test)]
 mod tests {
-    use super::sim::Sim;
+    use super::sim::{Manual, Sim};
     use super::*;
     use nori_core::ItemKey;
     use std::sync::atomic::AtomicU64;
     use std::time::Duration;
 
     use nori_engine::AudioOutput;
-
-    #[derive(Clone)]
-    struct Manual(Arc<AtomicU64>);
-
-    impl Clock for Manual {
-        fn now_us(&self) -> u64 {
-            self.0.load(Ordering::Relaxed)
-        }
-    }
 
     fn stereo(rate: u32) -> OutputFormat {
         OutputFormat {
