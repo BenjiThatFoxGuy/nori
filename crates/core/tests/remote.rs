@@ -3011,6 +3011,66 @@ fn a_device_knows_its_own_jams_invites_and_ended_ones() {
     relay.close();
 }
 
+/// The relay's clock, its wall clock reads counted.
+struct WallCounted {
+    sim: Arc<Native>,
+    reads: AtomicU64,
+}
+
+impl Tasks for WallCounted {
+    fn spawn(&self, task: nori_tasks::Task) {
+        self.sim.spawn(task)
+    }
+
+    fn sleep(&self, after: Duration) -> nori_tasks::Sleep {
+        self.sim.sleep(after)
+    }
+
+    fn now_us(&self) -> i64 {
+        self.sim.now_us()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.sim.unix_ms()
+    }
+
+    fn waiting(&self) -> Option<Box<dyn Send>> {
+        self.sim.waiting()
+    }
+
+    fn deadline(&self, after: Duration, due: Box<dyn FnOnce() + Send>) -> nori_tasks::Deadline {
+        self.sim.deadline(after, due)
+    }
+
+    fn block_on(&self, waited: std::pin::Pin<&mut (dyn Future<Output = ()> + Send + '_)>) {
+        self.sim.block_on(waited)
+    }
+}
+
+/// A join through the relay carries the relay's key, no signature: the joiner's wall clock is not read,
+/// so nothing it waits on before asking can age one.
+#[test]
+fn a_relay_join_reads_no_wall_clock() {
+    let relay = Relay::new();
+    let desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
+    let link = opened(&desk);
+    let core = Core::new(String::new(), "remote".into(), queue(Arc::default())).unwrap();
+    core.configure(ann()).unwrap();
+    let client = Client::new(core.clone(), relay.clone(), Default::default());
+    client.set_profile(NetProfile { url: SERVER.into(), ..Default::default() });
+    let (ops, _) = channel();
+    let clock = Arc::new(WallCounted { sim: relay.sim.clone(), reads: AtomicU64::new(0) });
+    let me = RemoteMe { name: "Phone".into(), kind: DeviceKind::Phone };
+    let remote = Remote::with_tasks(client, me, Arc::new(Player(Mutex::new(ops))), Arc::new(Shown(Arc::default())), None, clock.clone());
+    let before = clock.reads.load(Ordering::SeqCst);
+    let joined = relay.sim.run("a request", jam_join(relay.clone(), core.session.settings.clone(), Some(remote.clone()), link, "Me".into())).unwrap();
+    assert!(matches!(joined, JamJoin::Joined { .. }), "{joined:?}");
+    assert_eq!(clock.reads.load(Ordering::SeqCst), before, "wall clock reads for the join");
+    remote.stop();
+    relay.close();
+}
+
 /// A jam whose close did not reach the relay is still listed in this device's polls: it is closed again,
 /// never shown as a jam this device is in.
 #[test]
