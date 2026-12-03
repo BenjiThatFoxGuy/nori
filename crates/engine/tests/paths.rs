@@ -19,6 +19,7 @@ use nori_player::dsp::Band;
 use nori_player::types::EqKind;
 use nori_player::engine::{Host, Plan};
 use nori_player::automix::analysis::Analyzer;
+use nori_player::decode::{Fault, Platform, PlatformAac, PlatformDecoder};
 use nori_player::pipeline::{App, Sound};
 use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
 use nori_player::queue::{OnError, PlaybackError};
@@ -782,12 +783,16 @@ impl Rig {
 
     /// [`Rig::new`] with album memberships (id, album, track).
     fn albums(server: Arc<Server>, songs: Vec<(String, String, i64)>, albums: Vec<(String, String, i32)>, app: impl App + Send + 'static, fake: Option<Fake>, settings: Settings) -> Rig {
+        Rig::on(server, songs, albums, app, fake, Config { memory_mb: 256, settings, ..Config::default() })
+    }
+
+    /// [`Rig::albums`] with the engine's whole config.
+    fn on(server: Arc<Server>, songs: Vec<(String, String, i64)>, albums: Vec<(String, String, i32)>, app: impl App + Send + 'static, fake: Option<Fake>, config: Config) -> Rig {
         let queue = SharedQueue::default();
         queue.0.lock().set(songs.iter().map(|s| s.0.clone()).map(ItemKey::own).collect(), Some(0), false, 0);
         let card = Card::new();
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
-        let config = Config { memory_mb: 256, settings, ..Config::default() };
         let clock = Virtual::default();
         *server.clock.lock() = Some(clock.clone());
         if let Some(f) = &fake {
@@ -1364,6 +1369,57 @@ fn offload_new_queue_says_only_its_first_song() {
     }
 }
 
+/// A platform AAC decoder that decodes 40 units (as silence) and then cannot go on.
+struct Breaking(u32);
+
+impl PlatformDecoder for Breaking {
+    fn decode(&mut self, _: &[u8], out: &mut Vec<f32>) -> Result<(usize, u32), Fault> {
+        self.0 += 1;
+        if self.0 > 40 {
+            return Err(Fault::Broken);
+        }
+        out.resize(out.len() + 2 * 2048, 0.0);
+        Ok((2, 44_100))
+    }
+    fn drain(&mut self, _: &mut Vec<f32>) -> Result<(usize, u32), Fault> {
+        Ok((2, 44_100))
+    }
+    fn reset(&mut self) {}
+}
+
+/// A song that fails part way, then another: its container damaged, on the CPU and offloaded alike, or
+/// its decoder failing (only the CPU decodes it), the song is said to have failed for its audio, with the
+/// reason, and the queue skips to the next.
+#[test]
+fn a_damaged_song_fails_alike_offloaded_or_not() {
+    let whole = include_bytes!("../testdata/tone440.webm").to_vec();
+    let mut damaged = whole.clone();
+    damaged[5417..5421].fill(0xFF);
+    let he_aac = include_bytes!("../testdata/he-aac-32k.aac").to_vec();
+    let breaking: PlatformAac = |_| Some(Box::new(Breaking(0)));
+    let container = "The audio container has invalid or unsupported data";
+    let decoder = "The audio decoder could not continue";
+    for (a, suffix, offloaded, why) in [(&damaged, "webm", false, container), (&damaged, "webm", true, container), (&he_aac, "aac", false, decoder)] {
+        let what = format!("{suffix}, offloaded {offloaded}");
+        let server = Arc::new(Server::default());
+        serve(&server, &[("a", a), ("b", &whole)]);
+        let fake = Fake::new(&[(Coding::Opus, Support::Gapless)]);
+        fake.phone(true, false);
+        let songs = vec![("a".into(), suffix.into(), 6_000), ("b".into(), "webm".into(), 1_008)];
+        let settings = if offloaded { offload() } else { Settings::default() };
+        let config = Config { memory_mb: 256, settings, platform: Platform { aac: Some(breaking), later: None }, ..Config::default() };
+        let rig = Rig::on(server, songs, Vec::new(), app(), offloaded.then(|| fake.clone()), config);
+        rig.engine.play_at(0, 0);
+        assert!(rig.time.until(Duration::from_secs(60), || rig.events.lock().contains(&Event::State(State::Ended))), "{what}: {:?} {:?}", rig.engine.status(), rig.events.lock());
+        let events = rig.events.lock().clone();
+        let failed: Vec<(&str, PlaybackError, &str)> = events.iter().filter_map(|e| if let Event::Error { id, kind, message } = e { Some((id.as_ref().map_or("", |k| k.id.as_str()), *kind, message.as_str())) } else { None }).collect();
+        assert_eq!(failed, [("a", PlaybackError::Audio, why)], "{what}: {events:?}");
+        assert!(rig.heard_song("b"), "{what}: b after a: {events:?}");
+        assert_eq!(fake.calls().iter().any(|c| matches!(c, Call::Open(_))), offloaded, "{what}: {:?}", fake.notes());
+        rig.engine.stop();
+    }
+}
+
 #[test]
 fn offload_opus_in_ogg_pages() {
     let Some(d) = encoder() else { return };
@@ -1641,6 +1697,39 @@ fn stopping(_: PlaybackError) -> OnError {
     OnError::Stop
 }
 
+/// On the CPU, the next song refused by its server (a 403, asked twice) while opened ahead in the first
+/// song's last seconds; the first paused before its end, the server back, and played again two minutes
+/// later: the next song is asked again at its turn and plays.
+#[test]
+fn a_song_that_failed_ahead_before_a_pause_plays_after_it() {
+    let (a, b) = (ramp(30 * 44_100, 16, 3), ramp(3 * 44_100, 16, 5));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &wav(44_100, 16, &a)), ("b", &wav(44_100, 16, &b))]);
+    server.refused.lock().push(("b".into(), 403));
+    let songs = vec![("a".into(), "wav".into(), 30_000), ("b".into(), "wav".into(), 3_000)];
+    let rig = Rig::new(server.clone(), songs, app(), None, Settings::default());
+    rig.engine.play_at(0, 0);
+    // Read to its end within the output's ten seconds, a opens b by 20 s; b fails within a second.
+    let late_in_a = |r: &Rig| {
+        r.engine.look();
+        let s = r.engine.status();
+        s.index == Some(0) && s.position_ms >= 27_000
+    };
+    assert!(rig.time.until(Duration::from_secs(40), || late_in_a(&rig)), "{:?}", rig.engine.status());
+    rig.engine.pause_now();
+    assert!(rig.wait(10, |r| r.engine.status().state == State::Paused), "{:?}", rig.engine.status());
+    let s = rig.engine.status();
+    assert!(s.index == Some(0) && s.position_ms < 29_500, "paused in a: {s:?}");
+    assert!(server.asked("b") >= 2 && !rig.heard_song("b"), "b refused ahead: {:?}", server.asked.lock());
+    server.refused.lock().clear();
+    rig.run(120_000);
+    rig.engine.play();
+    let failed = |r: &Rig| r.events.lock().iter().any(|e| matches!(e, Event::Error { .. }));
+    assert!(rig.time.until(Duration::from_secs(60), || rig.heard_song("b") || failed(&rig)), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    assert!(rig.heard_song("b") && !failed(&rig), "b plays: {:?}", rig.events.lock());
+    rig.engine.stop();
+}
+
 /// A song that failed while opened ahead of the one playing, where the failure rules stop: Next goes on
 /// from the failed song. With nothing after it, nothing is asked for; the song after it waits for its
 /// server as briefly as a skip (a 502: asked twice); with repeat all, the first song plays again.
@@ -1802,7 +1891,7 @@ fn offloaded_song_cut_by_a_failing_server_waits_or_fails() {
 /// more there, fails with the server's reason and the queue skips on.
 #[test]
 fn offload_song_refused_ahead_is_asked_again_at_its_turn() {
-    let Some(d) = encoder() else { return };
+    let d = encoder().expect("ffmpeg makes the songs");
     let (a, b) = (mp3(&d, "a", 30, 440), mp3(&d, "b", 3, 660));
     for back in [true, false] {
         let server = Arc::new(Server::default());
@@ -1835,6 +1924,35 @@ fn offload_song_refused_ahead_is_asked_again_at_its_turn() {
         }
         rig.engine.stop();
     }
+}
+
+/// Offloaded, the next song refused through its retries while the song before has half a minute left,
+/// and seen only once that song has played out (the CPU asleep through the engine's timer): it failed
+/// before its turn, so it is asked again there, and plays with the server back.
+#[test]
+fn offload_song_refused_ahead_and_seen_at_its_turn_is_asked_again() {
+    let d = encoder().expect("ffmpeg makes the songs");
+    let (a, b) = (mp3(&d, "a", 40, 440), mp3(&d, "b", 3, 660));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &a), ("b", &b), ("c", &b)]);
+    server.refused.lock().push(("b".into(), 503));
+    let fake = Fake::new(MP3_ONLY);
+    fake.phone(true, false);
+    fake.0.lock().grant = None;
+    let songs = vec![("a".into(), "mp3".into(), 40_000), ("b".into(), "mp3".into(), 3_000), ("c".into(), "mp3".into(), 3_000)];
+    let rig = Rig::new(server.clone(), songs, app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    assert!(rig.time.until(Duration::from_secs(20), || server.asked("b") >= 4), "b asked ahead over 1 + 2 + 4 s: {:?}", server.asked.lock());
+    let ahead = server.asked("b");
+    server.refused.lock().clear();
+    // A second past a's end.
+    rig.time.clock.cpu_asleep_until((rig.now_ms() + 34_000) * 1_000_000);
+    assert!(rig.time.until(Duration::from_secs(120), || rig.events.lock().contains(&Event::State(State::Ended))), "{:?} {:?}", rig.engine.status(), rig.events.lock());
+    let events = rig.events.lock().clone();
+    assert!(!events.iter().any(|e| matches!(e, Event::Error { .. })), "{events:?}");
+    assert!(rig.heard_song("b") && rig.heard_song("c"), "{events:?} {:?}", fake.notes());
+    assert_eq!(server.asked("b"), ahead + 1, "asked once at its turn: {:?}", server.asked.lock());
+    rig.engine.stop();
 }
 
 /// Offloaded, the last song cut short a third of the way by a server failing for good: once what the
@@ -2469,7 +2587,7 @@ fn count_read_after_a_join_is_the_next_songs() {
 /// on there, though counted from the join it lags by it would be on the next song.
 #[test]
 fn a_lagging_count_near_a_join_stays_on_its_song() {
-    let Some(d) = encoder() else { return };
+    let d = encoder().expect("ffmpeg makes the songs");
     let (a, b) = (mp3(&d, "a", 3, 440), mp3(&d, "b", 3, 660));
     let server = Arc::new(Server::default());
     serve(&server, &[("a", &a), ("b", &b)]);
@@ -2492,6 +2610,36 @@ fn a_lagging_count_near_a_join_stays_on_its_song() {
     let s = rig.engine.status();
     assert!(s.index == Some(0) && (heard_ms - 100..=heard_ms + 50).contains(&s.position_ms), "a at {heard_ms} ms: {s:?} {:?}", fake.notes());
     assert!(!rig.heard_song("b"), "{:?}", rig.events.lock());
+    rig.engine.stop();
+}
+
+/// A count that never restarts, read near the join and then corrected back past the jitter (a cast's
+/// count extrapolated, then re-anchored by a late status): the first song plays on, and the next is
+/// counted from its join once the output reaches it.
+#[test]
+fn a_count_corrected_back_near_a_join_stays_on_its_song() {
+    let d = encoder().expect("ffmpeg makes the songs");
+    let (a, b) = (mp3(&d, "a", 3, 440), mp3(&d, "b", 3, 660));
+    let server = Arc::new(Server::default());
+    serve(&server, &[("a", &a), ("b", &b)]);
+    let fake = Fake::new(MP3_ONLY);
+    fake.phone(false, false);
+    fake.0.lock().grant = None;
+    let rig = Rig::new(server, vec![("a".into(), "mp3".into(), 3_000), ("b".into(), "mp3".into(), 3_000)], app(), Some(fake.clone()), offload());
+    rig.engine.play_at(0, 0);
+    assert!(rig.time.until(Duration::from_secs(30), || fake.0.lock().head >= 123_480), "{:?}", fake.notes());
+    rig.engine.look();
+    rig.run(10);
+    fake.read_as(&[Some(4_410)]);
+    rig.engine.look();
+    rig.run(10);
+    let s = rig.engine.status();
+    assert!(s.index == Some(0) && !rig.heard_song("b"), "still a: {s:?} {:?}", fake.notes());
+    assert!(rig.time.until(Duration::from_secs(30), || fake.0.lock().head >= 176_400), "{:?}", fake.notes());
+    rig.engine.look();
+    rig.run(10);
+    let s = rig.engine.status();
+    assert!(s.index == Some(1) && (900..=1_100).contains(&s.position_ms), "a second into b: {s:?} {:?}", fake.notes());
     rig.engine.stop();
 }
 
