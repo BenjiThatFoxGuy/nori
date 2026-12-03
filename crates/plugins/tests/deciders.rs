@@ -83,14 +83,19 @@ impl Held {
         let (state, _) = self.changed.wait_timeout_while(self.state.lock().unwrap(), STUCK, |s| !done(s)).unwrap();
         assert!(done(&state), "stuck");
     }
+
+    /// Asked, waits until let go, however long: the plugin's call never ends on the test's deadline.
+    fn hold(&self) {
+        self.set(|s| s.0 = true);
+        drop(self.changed.wait_while(self.state.lock().unwrap(), |s| !s.1).unwrap());
+    }
 }
 
 #[async_trait::async_trait]
 impl Transport for Held {
     async fn get(&self, url: String, _: u32) -> Result<TransportResponse, TransportError> {
         if url.ends_with("/held") {
-            self.set(|s| s.0 = true);
-            self.until(|s| s.1);
+            self.hold();
         }
         Ok(TransportResponse { status: 200, body: Vec::new(), headers: Vec::new() })
     }
@@ -139,10 +144,50 @@ fn a_decider_past_its_budget_keeps_noris_answer_while_the_host_is_busy() {
     busy.until(|s| s.0);
     let (tx, leveled) = mpsc::channel();
     let asking = plugins.clone();
-    std::thread::spawn(move || tx.send(asking.leveling(&song("h", "fixture held"), -2.0, &|_| true)));
-    assert_eq!(leveled.recv_timeout(STUCK), Ok(None), "nori's answer while the host and the plugin are busy");
+    std::thread::spawn(move || {
+        let at = Instant::now();
+        tx.send((asking.leveling(&song("h", "fixture held"), -2.0, &|_| true), at.elapsed()))
+    });
+    let (answer, took) = leveled.recv_timeout(STUCK).expect("an answer within the budget");
+    assert_eq!(answer, None, "nori's answer while the host and the plugin are busy");
+    assert!(took >= LEVELING_BUDGET, "given at the budget's end, not as the plugin failed: {took:?}");
     drop(free);
     held.set(|s| s.1 = true);
+    assert_eq!(nori_tasks::block_on(plugins.worker(FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1), "the plugin goes on");
+}
+
+/// Leveling's budget (deciders.rs).
+const LEVELING_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A decider whose plugin is still being compiled keeps nori's answer: nothing it asks for waits for the
+/// compile. Its wasm is a pipe the test holds the plugin back with.
+#[cfg(unix)]
+#[test]
+fn a_decider_still_being_compiled_keeps_noris_answer() {
+    use std::io::Write;
+    let dir = nori_testdir::TempDir::new("plugins-deciders-compiling");
+    let (plugins, _) = common::plugged_on(&dir, "", Arc::new(nori_tasks::Native::new("plugins-deciders-compiling").unwrap()));
+    // Its first instance made, so nothing of it reads the wasm again.
+    assert_eq!(nori_tasks::block_on(plugins.worker(FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1));
+    plugins.turn(FIXTURE.into(), false);
+    let folder = dir.path().join(FIXTURE);
+    let wasm = std::fs::read(folder.join("plugin.wasm")).unwrap();
+    for f in ["plugin.wasm", "compiled.key", "compiled.cwasm"] {
+        std::fs::remove_file(folder.join(f)).unwrap();
+    }
+    assert!(std::process::Command::new("mkfifo").arg(folder.join("plugin.wasm")).status().unwrap().success());
+    let turning = plugins.clone();
+    let on = std::thread::spawn(move || turning.turn(FIXTURE.into(), true));
+    // Opens once the compile reads it.
+    let mut compiling = std::fs::File::options().write(true).open(folder.join("plugin.wasm")).unwrap();
+    let (tx, leveled) = mpsc::channel();
+    let asking = plugins.clone();
+    std::thread::spawn(move || tx.send(asking.leveling(&song("l", "fixture level"), -2.0, &|_| true)));
+    assert_eq!(leveled.recv_timeout(STUCK), Ok(None), "nori's answer while the plugin compiles");
+    compiling.write_all(&wasm).unwrap();
+    drop(compiling);
+    on.join().unwrap();
+    assert_eq!(nori_tasks::block_on(plugins.worker(FIXTURE).unwrap().call(|_, _| Ok(1))), Some(1), "compiled, it answers");
 }
 
 /// What a decider's call costs, from nori's side: a short one (the song shown) and a shuffle of a

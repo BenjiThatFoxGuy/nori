@@ -78,7 +78,7 @@ pub trait Tasks: Send + Sync {
     }
 
     /// Runs `waited` on this thread until it ends or `within` has passed on this executor's clock; false
-    /// then. It waits on the calling thread alone, as [`block_within`] does: the executor's own work never
+    /// then, even when `waited` ended meanwhile. It waits on the calling thread alone, as [`block_within`] does: the executor's own work never
     /// holds it past `within` (a simulated executor's clock moves only when its test moves it).
     fn block_within(&self, within: Duration, waited: Pin<&mut (dyn Future<Output = ()> + Send + '_)>) -> bool {
         block_within(within, waited)
@@ -117,19 +117,22 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-/// Runs `f` on this thread until it ends or `within` has passed in real time; false then. A timed park on
-/// this thread: no timer, no executor.
+/// Runs `f` on this thread until it ends or `within` has passed in real time; false then, even when `f`
+/// ended meanwhile. A timed park on this thread: no timer, no executor.
 pub fn block_within(within: Duration, f: impl Future<Output = ()>) -> bool {
     let deadline = nori_time::Instant::now().checked_add(within);
     let waker = unparks(std::thread::current());
     let mut cx = Context::from_waker(&waker);
     let mut f = std::pin::pin!(f);
     loop {
+        let left = deadline.map(|d| d.saturating_duration_since(nori_time::Instant::now()));
+        if left.is_some_and(|l| l.is_zero()) {
+            return false;
+        }
         if f.as_mut().poll(&mut cx).is_ready() {
             return true;
         }
-        match deadline.map(|d| d.saturating_duration_since(nori_time::Instant::now())) {
-            Some(left) if left.is_zero() => return false,
+        match left {
             Some(left) => std::thread::park_timeout(left),
             None => std::thread::park(),
         }

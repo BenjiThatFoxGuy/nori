@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use wasmtime::component::Component;
+use wasmtime::component::{Component, Linker};
 use wasmtime::Store;
 
 use crate::host::Caller;
@@ -60,9 +60,9 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Each job on its thread is marked as a call of the plugin's (`mark`), for safe mode.
-    pub(crate) fn start(manifest: Arc<Manifest>, dir: PathBuf, component: Component, shared: runtime::Shared, mark: Mark) -> Result<Worker, Refusal> {
-        let linker = runtime::linker(&component)?;
+    /// Each job on its thread is marked as a call of the plugin's (`mark`), for safe mode. The plugin is
+    /// compiled there, before its first call: a caller never waits for it.
+    pub(crate) fn start(manifest: Arc<Manifest>, dir: PathBuf, shared: runtime::Shared, mark: Mark) -> Result<Worker, Refusal> {
         let provider = manifest.extends("provider");
         let (jobs, rx) = mpsc::channel::<Job>();
         let name = format!("plugin {}", manifest.id);
@@ -71,11 +71,17 @@ impl Worker {
         std::thread::Builder::new()
             .name(name)
             .spawn(move || {
+                // Compiled once it can be.
+                let mut compiled: Option<(Component, Linker<Host>)> = None;
                 // A fresh instance (the first, or one after a call failed), started when it has a lifecycle.
-                let make = || -> wasmtime::Result<Running> {
+                let mut make = || -> wasmtime::Result<Running> {
+                    let (component, linker) = match compiled.as_ref() {
+                        Some(c) => c,
+                        None => compiled.insert(compile(&dir).map_err(wasmtime::Error::msg)?),
+                    };
                     let mut store = runtime::store(manifest.clone(), &dir, shared.clone(), mark.clone());
                     store.set_fuel(runtime::CALL_FUEL)?;
-                    let plugin = Plugin::instantiate(&mut store, &component, &linker)?;
+                    let plugin = Plugin::instantiate(&mut store, component, linker)?;
                     if manifest.extends("lifecycle") {
                         plugin.nori_plugin_lifecycle().call_start(&mut store)?;
                     }
@@ -190,6 +196,13 @@ impl Worker {
         let _leaves = Leaves(caller);
         rx.await.ok()
     }
+}
+
+/// The plugin in `dir`, compiled and linked.
+fn compile(dir: &std::path::Path) -> Result<(Component, Linker<Host>), Refusal> {
+    let component = runtime::component(dir)?;
+    let linker = runtime::linker(&component)?;
+    Ok((component, linker))
 }
 
 /// Lets the call go when its caller does.

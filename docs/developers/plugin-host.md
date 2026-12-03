@@ -98,8 +98,9 @@ for size, since it runs only at install, and wasmtime's calls into plugins for s
 
 Each running plugin has its own instance on a thread of its own, the `Worker` (`worker.rs`), named
 `plugin <id>`. The thread starts when the plugin is turned on, if it has a lifecycle, or at its first
-call. Its calls may block: its HTTP waits on the core's transport there, so the core's executors never
-wait on a plugin.
+call. The plugin is compiled (or its `compiled.cwasm` loaded) there, before its first job, so starting
+a worker only spawns the thread and no caller waits for a compile. Its calls may block: its HTTP waits
+on the core's transport there, so the core's executors never wait on a plugin.
 
 - **A provider's info.** The worker asks for the add form and sign-in first and caches the answer
   (`Worker::provider_info`). If the worker exits during startup, waiting callers get no info. One that
@@ -111,7 +112,8 @@ wait on a plugin.
   (`Worker::opens`).
 - **Fuel.** Each job gets `runtime::CALL_FUEL`. A decider's call gets `worker::DECIDE_FUEL`, and
   `Plugins::within` waits at most its budget, on the caller's own thread (`Tasks::block_within`), so a
-  busy plugin executor never holds playback. An answer that comes later is dropped.
+  busy plugin executor never holds playback. Once the budget has passed, nori's answer wins even over
+  one that came meanwhile; an answer that comes later is dropped.
 - **Callers that left.** A `call` whose caller has gone, such as a search typed over, is skipped when
   its turn comes. A call that already began stops waiting for its HTTP (`host::Caller`). Its requests
   on their way are dropped and answer with an error, and new ones are refused. The plugin returns

@@ -354,9 +354,8 @@ impl Plugins {
                 .filter_map(|i| {
                     let folder = self.folder(&i.manifest.id);
                     let mark = self.marks.mark(&i.manifest.id, safe::Caller::Preparation);
-                    let component = mark.calling(|| runtime::component(&folder)).map_err(|e| nori_model::alog::info(&format!("plugin {}: {e:?}", i.manifest.id))).ok()?;
                     // An instance of its own: preparing a song takes long, and its other calls go on meanwhile.
-                    let worker = Worker::start(i.manifest.clone(), folder, component, self.shared(), mark).ok()?;
+                    let worker = Worker::start(i.manifest.clone(), folder, self.shared(), mark).ok()?;
                     Some(prepare::Hearer { id: i.manifest.id.clone(), worker, prepares: i.manifest.extends("preparation"), analyses: i.manifest.extends("automix") })
                 })
                 .collect();
@@ -531,8 +530,7 @@ impl Plugins {
         }
         let folder = self.folder(id);
         let mark = self.marks.mark(id, safe::Caller::Worker);
-        let component = mark.calling(|| runtime::component(&folder)).map_err(|e| nori_model::alog::info(&format!("plugin {id}: {e:?}"))).ok()?;
-        let w = Worker::start(i.manifest.clone(), folder, component, self.shared(), mark).ok()?;
+        let w = Worker::start(i.manifest.clone(), folder, self.shared(), mark).ok()?;
         // Started at once, so its overrides are in effect without waiting for a first call.
         w.post(|_, _| Ok(()));
         workers.insert(id.to_string(), w.clone());
