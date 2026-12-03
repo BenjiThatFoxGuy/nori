@@ -221,6 +221,7 @@ impl Plugins {
     /// of is turned off; a last start that never finished with none marked starts this one with every
     /// plugin off.
     pub fn open(dir: PathBuf, side: Arc<dyn Side>) -> Arc<Plugins> {
+        package::recover(&dir);
         let index: Index = std::fs::read(dir.join("index.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         let mut installed: Vec<Installed> = index
             .plugin
@@ -231,7 +232,6 @@ impl Plugins {
                 Some(Installed { manifest: Arc::new(manifest), enabled: e.enabled, repo: e.repo.clone(), held: e.held, key: e.key.clone(), crashed: e.crashed })
             })
             .collect();
-        package::sweep(&dir);
         let (marks, last) = safe::Marks::open(dir.join("safe"), !installed.is_empty());
         let (mut safe_start, mut paused) = (None, Vec::new());
         if let Some(last) = last.map(|l| l.crashed(side.last_exit())) {

@@ -61,13 +61,17 @@ work, in this order:
 1. It reads the package's files and the manifest from the wasm's `nori:plugin` section.
 2. It checks the manifest's API version, id, override keys (`nori_settings::overrides::overridable`),
    assets and stage slot. `Plugins::admits` checks the pinned key.
-3. It writes the files to a folder of its own beside the installed version (`.<id>.new-<n>/`), with
-   `manifest.bin`, so two installs of one plugin never share one.
+3. It holds the plugins folder's install lock (`.install.lock`, which every nori sharing the folder
+   takes, the terminal and the desktop alike) until the plugin is in place, and writes the files to
+   `.<id>.staged/` beside the installed version, with `manifest.bin`.
 4. It compiles the component there (`runtime::component`). A component that imports a call of an
    interface not in `runtime::LINKED` is refused as `Refusal::Needs`.
-5. Under the plugin's store lock, it moves the old version's `store/`, `cache/` and `assets/` into the
-   new folder, and swaps the folders. If a step fails, the installed version is put back as it was.
-   What an install stopped midway leaves is removed when the plugins next open.
+5. Under the plugin's store lock, it sets the installed folder aside as `.<id>.old/`, puts the new one
+   in its place, and moves the old version's `store/`, `cache/` and `assets/` into it.
+
+Stopped after any step of 5, the plugin is there with its data when the plugins next open, the old
+version or the new: `package::recover`, under the same lock, puts a folder set aside back or moves its
+data into the new one, and removes a staged folder.
 
 A package from a repo is fetched first, and `nori_plugin_index::package::checked` compares its sha256
 and verifies its signature before step 1. The install sheet runs steps 1 and 2 only.
