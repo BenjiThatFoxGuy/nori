@@ -969,9 +969,14 @@ fn a_playlist_cut_off_is_asked_again() {
     waits.retry_ms = 1;
     let fetching = Arc::new(nori_engine::Fetching::timed(Still));
     let loader = nori_engine::Loader::start_within(&fetching, resolving, "hls:song".into(), [1_000, 4_000, 0, 0, 1 << 30], None, None, None, None, waits, nori_player::pipeline::Patience::Full);
-    let mut got = Vec::new();
-    loader.reader().read_to_end(&mut got).expect("played");
-    assert_eq!(got, song_bytes(0, 600));
+    let mut reader = loader.reader();
+    let (read_to, read) = std::sync::mpsc::channel();
+    // `Still` reads have no deadline: a retry that never comes would hang the read, not fail it.
+    std::thread::spawn(move || {
+        let mut got = Vec::new();
+        let _ = read_to.send(reader.read_to_end(&mut got).map(|_| got).map_err(|e| e.to_string()));
+    });
+    assert_eq!(read.recv_timeout(nori_testdir::STUCK).expect("the read ends"), Ok(song_bytes(0, 600)));
 }
 
 /// A segment refused on the way (its URL expired) is an error of the body and reports the address refused;

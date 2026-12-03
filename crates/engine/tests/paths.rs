@@ -1293,6 +1293,8 @@ fn offload_sleep_timer() {
     rig.engine.stop();
 }
 
+/// The song heard taken out plays on until the client's jump, as on the CPU: the queue's edit alone
+/// starts and says nothing.
 #[test]
 fn offload_heard_song_taken_out() {
     let Some(d) = encoder() else { return };
@@ -1306,12 +1308,60 @@ fn offload_heard_song_taken_out() {
     assert!(rig.wait(10, |_| fake.calls().contains(&Call::EndOfStream)), "{:?}", fake.calls());
     fake.advance(44_100);
     assert!(rig.wait(5, |r| r.engine.status().position_ms >= 900), "{:?}", rig.engine.status());
+    let from = rig.events.lock().len();
     rig.queue.0.lock().remove(1, 2);
     rig.engine.queue_changed();
-    // The song now in its place plays, from its start.
+    rig.time.clock.settle();
+    fake.advance(44_100);
+    rig.run(200);
+    assert_eq!(rig.engine.status().id.map(|k| k.id).as_deref(), Some("b"), "b plays on: {:?}", rig.events.lock());
+    assert!(!rig.events.lock()[from..].iter().any(|e| matches!(e, Event::Song { .. })), "{:?}", &rig.events.lock()[from..]);
+    // The client's jump to the song now in its place.
+    rig.engine.go_to(0, 0);
     assert!(rig.wait(5, |r| r.engine.status().index == Some(0) && r.engine.status().id.map(|k| k.id).as_deref() == Some("a")), "{:?}", rig.engine.status());
     assert!(!rig.events.lock().iter().any(|e| matches!(e, Event::Stopped { .. } | Event::Error { .. })), "{:?}", rig.events.lock());
     rig.engine.stop();
+}
+
+/// Offloaded, a new queue says only the song it starts with, the edit taken and played over a while
+/// before the start, wherever the song heard went (`engine.rs` `new_queue_says_only_its_first_song`).
+#[test]
+fn offload_new_queue_says_only_its_first_song() {
+    let Some(d) = encoder() else { return };
+    let ids = ["a", "b", "c", "d", "e"];
+    let tones: Vec<Vec<u8>> = ids.iter().zip([440, 550, 660, 770, 880]).map(|(id, hz)| mp3(&d, id, 5, hz)).collect();
+    // The song heard in [a, b, c], the new queue and its start.
+    let cases: [(usize, &[&str], usize); 5] = [
+        (2, &["c", "d"], 1),
+        (0, &["d", "e", "a"], 1),
+        (2, &["d", "e", "a"], 0),
+        (2, &["d", "e"], 0),
+        (0, &["d", "e", "b"], 2),
+    ];
+    for (heard, new, start) in cases {
+        let server = Arc::new(Server::default());
+        serve(&server, &ids.iter().zip(&tones).map(|(id, t)| (*id, t.as_slice())).collect::<Vec<_>>());
+        let fake = Fake::new(MP3_ONLY);
+        let songs = ids.iter().map(|id| (id.to_string(), "mp3".to_string(), 5_000)).collect();
+        let rig = Rig::new(server, songs, app(), Some(fake.clone()), offload());
+        rig.queue.0.lock().set(["a", "b", "c"].map(|id| ItemKey::own(id)).to_vec(), Some(heard), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(heard, 0);
+        assert!(rig.wait(10, |r| { fake.advance(441); r.engine.status().position_ms >= 900 }), "{:?}", rig.engine.status());
+        let from = rig.events.lock().len();
+        rig.queue.0.lock().set(new.iter().map(|&id| ItemKey::own(id)).collect(), Some(start), false, 0);
+        rig.engine.queue_changed();
+        rig.time.clock.settle();
+        fake.advance(44_100);
+        rig.run(500);
+        rig.engine.play_at(start, 0);
+        let said = |r: &Rig| r.events.lock()[from..].iter().filter_map(|e| if let Event::Song { index, id, .. } = e { Some((*index, id.id.clone())) } else { None }).collect::<Vec<_>>();
+        assert!(rig.wait(5, |r| { fake.advance(441); !said(r).is_empty() }), "{:?}", fake.calls());
+        fake.advance(44_100);
+        rig.run(500);
+        assert_eq!(said(&rig), [(start, new[start].to_string())], "{heard} of [a, b, c] heard, {new:?} from {start}");
+        rig.engine.stop();
+    }
 }
 
 #[test]

@@ -678,8 +678,9 @@ mod tests {
     fn an_entry_written_again_is_counted_once() {
         let d = dir("store-again");
         let s = Store::open(d.path(), 300).unwrap();
-        for key in ["a:0", "b:0", "a:0", "c:0"] {
-            put(&s, key, 100);
+        // a's second copy is shorter: 100 + 50 + 150 fit.
+        for (key, bytes) in [("a:0", 100), ("b:0", 100), ("a:0", 50), ("c:0", 150)] {
+            put(&s, key, bytes);
         }
         assert!(s.peek("b:0").is_some(), "three songs fit");
     }

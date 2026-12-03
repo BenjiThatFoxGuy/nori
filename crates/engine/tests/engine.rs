@@ -1411,26 +1411,37 @@ fn new_queue_at_same_index_says_song() {
     }
 }
 
-/// A new queue started at another index says only the song it starts with, the edit taken in a turn
-/// before the start.
+/// A new queue says only the song it starts with, the edit taken in a turn before the start, wherever
+/// the song heard went: kept at a lower or higher index, or gone, its index in the new queue or past it.
 #[test]
 fn new_queue_says_only_its_first_song() {
-    let (a, b, c) = (music(30.0, 61), music(20.0, 62), music(20.0, 63));
-    let rig = Rig::new(&[("a", &a), ("b", &b), ("c", &c)], prefs_off(), Settings::default());
-    rig.queue.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
-    rig.engine.queue_changed();
-    rig.engine.play_at(0, 0);
-    assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
-    let from = rig.events.lock().len();
-    rig.queue.lock().set(vec![ItemKey::own("b"), ItemKey::own("c")], Some(1), false, 0);
-    rig.engine.queue_changed();
-    rig.time.clock.settle();
-    rig.engine.play_at(1, 0);
-    let said = |r: &Rig| r.events.lock()[from..].iter().filter_map(|e| if let Event::Song { index, id, .. } = e { Some((*index, id.id.clone())) } else { None }).collect::<Vec<_>>();
-    assert!(rig.wait_for(5, |r| !said(r).is_empty()));
-    rig.run(2_000);
-    assert_eq!(said(&rig), [(1, "c".to_string())]);
-    rig.engine.stop();
+    let tones: Vec<Vec<i16>> = (61..66).map(|seed| music(20.0, seed)).collect();
+    let songs: Vec<(&str, &[i16])> = ["a", "b", "c", "d", "e"].into_iter().zip(tones.iter().map(Vec::as_slice)).collect();
+    // The song heard in [a, b, c], the new queue and its start.
+    let cases: [(usize, &[&str], usize); 5] = [
+        (2, &["c", "d"], 1),
+        (0, &["d", "e", "a"], 1),
+        (2, &["d", "e", "a"], 0),
+        (2, &["d", "e"], 0),
+        (0, &["d", "e", "b"], 2),
+    ];
+    for (heard, new, start) in cases {
+        let rig = Rig::new(&songs, prefs_off(), Settings::default());
+        rig.queue.lock().set(["a", "b", "c"].map(|id| ItemKey::own(id)).to_vec(), Some(heard), false, 0);
+        rig.engine.queue_changed();
+        rig.engine.play_at(heard, 0);
+        assert!(rig.wait_for(10, |r| r.heard.lock().len() > RATE as usize * 2 * 3));
+        let from = rig.events.lock().len();
+        rig.queue.lock().set(new.iter().map(|&id| ItemKey::own(id)).collect(), Some(start), false, 0);
+        rig.engine.queue_changed();
+        rig.time.clock.settle();
+        rig.engine.play_at(start, 0);
+        let said = |r: &Rig| r.events.lock()[from..].iter().filter_map(|e| if let Event::Song { index, id, .. } = e { Some((*index, id.id.clone())) } else { None }).collect::<Vec<_>>();
+        assert!(rig.wait_for(5, |r| !said(r).is_empty()));
+        rig.run(2_000);
+        assert_eq!(said(&rig), [(start, new[start].to_string())], "{heard} of [a, b, c] heard, {new:?} from {start}");
+        rig.engine.stop();
+    }
 }
 
 /// A song chosen during a pause fade is the one play brings.
@@ -2580,7 +2591,8 @@ fn sound_changes_seamlessly() {
     for (what, a, first, steps, late_ms) in cases {
         let (rig, live, asked) = stepped(&[("a", &a)], prefs_off(), first.clone(), &steps);
         heard_as_rendered(&rig, &live, &a, &first, &steps, &asked, late_ms);
-        assert_eq!(rig.server.requests.lock().len(), 1, "{what}: {:?}", rig.server.requests.lock());
+        let requests = rig.server.requests.lock().clone();
+        assert_eq!(requests.len(), 1, "{what}: {requests:?}");
         if what == "silence skipping" {
             assert!(rig.heard.lock().len() < a.len() - RATE as usize * 2 * 3, "the first silence mostly skipped");
         }
@@ -3720,7 +3732,8 @@ fn repeat_one_with_automix_plays_on() {
     let (i2, p2) = place(&rig);
     assert_eq!((i1, i2), (Some(0), Some(0)));
     assert!(p1 < 30_000 && p2 >= p1 + 2_500, "plays on from the start: {p1} -> {p2}");
-    assert_eq!(rig.events.lock().iter().filter(|e| matches!(e, Event::Looped { .. })).count(), 1, "one loop: {:?}", rig.events.lock());
+    let events = rig.events.lock().clone();
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::Looped { .. })).count(), 1, "one loop: {events:?}");
     assert!(!rig.ended());
     rig.engine.stop();
 }
