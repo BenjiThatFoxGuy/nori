@@ -1154,6 +1154,24 @@ impl Nori {
         Value::from(nori_core::menus::playlist_edits(index, songs, editable).iter().map(|e| format!("{e:?}")).collect::<Vec<_>>()).to_string()
     }
 
+    /// The language the page speaks, the setting resolved against the browser's `system_locale`
+    /// (`Language::resolve`), with its plural categories by count (`settings::plural_table`, lowercase):
+    /// `{ tag, plurals }`.
+    pub fn language(&self, system_locale: String) -> String {
+        use nori_core::settings::{plural_table, PluralCategory};
+        let tag = self.app.settings.current().unwrap_or_default().language.resolve(&system_locale);
+        let plurals: Vec<&str> = plural_table(tag)
+            .into_iter()
+            .map(|c| match c {
+                PluralCategory::One => "one",
+                PluralCategory::Few => "few",
+                PluralCategory::Many => "many",
+                PluralCategory::Other => "other",
+            })
+            .collect();
+        json!({ "tag": tag, "plurals": plurals }).to_string()
+    }
+
     /// The settings `names` (comma separated) as `{ name: value }`.
     pub fn settings(&self, names: String) -> String {
         let prefs = self.app.settings.current().unwrap_or_default();

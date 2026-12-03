@@ -780,6 +780,20 @@ if (!only || only.includes("about")) {
   expect(text.includes("Permission is hereby granted"), "a credit shows its license's text");
 }
 
+if (!only || only.includes("language")) {
+  // The language picked is the one the page speaks, and the core's plural rule comes with it: Polish
+  // counts 22 as "few" and 112 as "many". System follows the browser's language again.
+  await hash("#/settings/Look", "settings");
+  await page.click("[data-language=POLISH]");
+  const polish = await page.waitForFunction(() => document.documentElement.lang === "pl", { timeout: 10000 }).then(() => true, () => false);
+  const spoken = JSON.parse(await ask("language", "en-US"));
+  await page.click("[data-language=SYSTEM]");
+  const back = await page.waitForFunction(() => document.documentElement.lang === "en", { timeout: 10000 }).then(() => true, () => false);
+  report.language = { polish, tag: spoken.tag, plurals: [1, 22, 112].map((n) => spoken.plurals[n]), back };
+  expect(polish && spoken.tag === "pl" && report.language.plurals.join() === "one,few,many", "Polish picked is spoken, with the core's plural rule");
+  expect(back, "System follows the browser's language again");
+}
+
 if (!only || only.includes("eq")) {
   // The equalizer's headphones (the AutoEQ list, fetched when asked) and sound profiles: one saved under a
   // name is listed, and removed is gone.

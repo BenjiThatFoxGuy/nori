@@ -247,7 +247,8 @@
       return;
     }
     void refreshTheme();
-    void refreshLanguage();
+    // Before any page: a count's words take the language's plural rule.
+    await refreshLanguage();
     await repairAsked();
     await configReady;
     let saved = false;
