@@ -3,14 +3,22 @@
 import { flip } from "svelte/animate";
 import { cubicOut } from "svelte/easing";
 import { fade, fly } from "svelte/transition";
+import { ask } from "../rpc";
 
 /** nori's Motion setting asks for less. */
 export const still = () => document.documentElement.classList.contains("still");
 
-/** A read answering this soon is shown without placeholders (the core's `stage().quick_load_ms`); what a
- * page read fades in over its placeholders in `EASE_IN_MS`. */
-export const QUICK_LOAD_MS = 250;
-export const EASE_IN_MS = 180;
+/** The core's timings for a page still reading (crates/web `page_timings`), read once at start: a read
+ * answering within `quickLoadMs` is shown without placeholders; what a page read fades in over them in
+ * `easeInMs`. Their shimmer's pass is the page's `--sheen-ms`. */
+export const timings = { quickLoadMs: 0, easeInMs: 0 };
+
+export async function readTimings() {
+  const t = JSON.parse(await ask<string>("page_timings")) as typeof timings & { sheenMs: number };
+  timings.quickLoadMs = t.quickLoadMs;
+  timings.easeInMs = t.easeInMs;
+  document.documentElement.style.setProperty("--sheen-ms", `${t.sheenMs}ms`);
+}
 
 /** `animate:settle` on a keyed each block's element. */
 export const settle = (node: Element, places: { from: DOMRect; to: DOMRect }) => flip(node, places, { duration: still() ? 0 : 320, easing: cubicOut });

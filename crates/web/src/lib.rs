@@ -1117,6 +1117,13 @@ impl Nori {
         Ok(Value::from(page_actions(kind, songs, 0, false).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
     }
 
+    /// The core's timings for a page still reading (`stage::stage`): `{ quickLoadMs, easeInMs, sheenMs }`,
+    /// how soon its placeholders show, how long its answer fades in over them, one pass of their shimmer.
+    pub fn page_timings(&self) -> String {
+        let s = nori_core::stage::stage();
+        json!({ "quickLoadMs": s.quick_load_ms, "easeInMs": s.fade_ms, "sheenMs": s.sheen_ms }).to_string()
+    }
+
     /// What page `page` (a `sketch::Reading` by name) shows while it reads, its head shown already when
     /// `known` (`sketch::sketch`): `[{ part, art }]`, each by name.
     pub fn sketch(&self, page: String, known: bool) -> Result<String, JsValue> {
