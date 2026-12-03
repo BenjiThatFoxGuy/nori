@@ -25,7 +25,7 @@
   import SectionTitle from "../ui/SectionTitle.svelte";
   import Shelf from "../ui/Shelf.svelte";
   import SongShelf from "../ui/SongShelf.svelte";
-  import { come, settle } from "../ui/motion";
+  import { come, go, settle } from "../ui/motion";
 
   type Row = { row: string; albums: Album[]; playlists: Playlist[]; songs: Song[] };
   const page = reading("home", () => "home", async () => {
@@ -78,7 +78,7 @@
     <section class="shelf" data-row="ForYou">
       <SectionTitle title={W.forYou} />
       <Shelf count={mixes.length}>
-        {#each mixes as m (m.id)}<div class="cell" animate:settle transition:come><MixCard mix={m} /></div>{/each}
+        {#each mixes as m (m.id)}<div class="cell" animate:settle in:come out:go><MixCard mix={m} /></div>{/each}
       </Shelf>
     </section>
   {/if}

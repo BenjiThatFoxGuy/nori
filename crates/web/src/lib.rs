@@ -1117,11 +1117,24 @@ impl Nori {
         Ok(Value::from(page_actions(kind, songs, 0, false).iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()).to_string())
     }
 
-    /// The core's timings for a page still reading (`stage::stage`): `{ quickLoadMs, easeInMs, sheenMs }`,
-    /// how soon its placeholders show, how long its answer fades in over them, one pass of their shimmer.
-    pub fn page_timings(&self) -> String {
+    /// The core's motion (`stage::stage`): `{ quickLoadMs, sheenMs, moveMs, moveEase, fadeMs, fadeOutMs,
+    /// pageMs, pageEase, pageShift }`. How soon a reading page's placeholders show and one pass of their
+    /// shimmer; a move from rest; something appearing, and going; a change of page. Eases are a cubic
+    /// Bézier's control points.
+    pub fn motion(&self) -> String {
         let s = nori_core::stage::stage();
-        json!({ "quickLoadMs": s.quick_load_ms, "easeInMs": s.fade_ms, "sheenMs": s.sheen_ms }).to_string()
+        json!({
+            "quickLoadMs": s.quick_load_ms,
+            "sheenMs": s.sheen_ms,
+            "moveMs": s.move_ms,
+            "moveEase": s.move_ease,
+            "fadeMs": s.fade_ms,
+            "fadeOutMs": s.fade_out_ms,
+            "pageMs": s.page_ms,
+            "pageEase": s.page_ease,
+            "pageShift": s.page_shift,
+        })
+        .to_string()
     }
 
     /// What page `page` (a `sketch::Reading` by name) shows while it reads, its head shown already when
