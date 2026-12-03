@@ -43,7 +43,14 @@
   $effect(() => {
     const q = query;
     let gone = false;
-    void ask<string>("autoeq_search", q).then((h) => !gone && (hits = JSON.parse(h)));
+    void ask<string>("autoeq_search", q).then(
+      (h) => !gone && (hits = JSON.parse(h)),
+      (e) => {
+        if (gone) return;
+        hits = [];
+        note = W.eq.autoeqFailed(e);
+      },
+    );
     return () => {
       gone = true;
     };

@@ -760,6 +760,7 @@ export const W = localized({
   accept: "Accept",
   decline: "Decline",
   copied: "Copied",
+  copyFailed: "Couldn’t copy to the clipboard",
   roles: { Host: "Host", Admin: "Admin", Guest: "Guest" } as Record<string, string>,
   // Moving the music between devices.
   devices: "Devices",
