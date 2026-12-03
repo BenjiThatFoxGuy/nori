@@ -59,9 +59,16 @@ pub(crate) fn files(from: &Path) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
 }
 
 /// Installs the plugin at `from` into its folder under `root`, replacing an older version but its
-/// store, cache and assets, once `admits` lets its manifest in.
-pub(crate) fn install(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Manifest, Refusal> {
+/// store, cache and assets, once `admits` lets its manifest in. The plugins folder stays held while the
+/// result lives, from before `admits` until the caller has published what it installed.
+pub(crate) fn install(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Swapped, Refusal> {
     stage(from, root, admits)?.promote()
+}
+
+/// A plugin put in place, the plugins folder still held.
+pub(crate) struct Swapped {
+    pub(crate) manifest: Manifest,
+    _installing: fs::File,
 }
 
 /// What a plugin keeps across its versions.
@@ -79,12 +86,13 @@ fn installing(root: &Path) -> std::io::Result<fs::File> {
 
 /// A plugin written and checked beside the installed version (`.<id>.staged`), the plugins folder
 /// held until it is in place. Dropped unpromoted, it is removed.
-pub(crate) struct Staged {
+struct Staged {
     manifest: Manifest,
     staging: PathBuf,
     folder: PathBuf,
     /// The installed version set aside while the new one goes in (`.<id>.old`).
     old: PathBuf,
+    /// Taken out once the plugin is in place.
     installing: Option<fs::File>,
 }
 
@@ -92,18 +100,19 @@ fn unwritable(e: std::io::Error) -> Refusal {
     Refusal::Unreadable(format!("Could not save the plugin files: {e}"))
 }
 
-/// Writes the plugin at `from` beside the installed version and checks it there.
-pub(crate) fn stage(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Staged, Refusal> {
+/// Writes the plugin at `from` beside the installed version and checks it there, the plugins folder
+/// held from before `admits` reads what is installed.
+fn stage(from: &Path, root: &Path, admits: impl FnOnce(&Manifest) -> Result<(), Refusal>) -> Result<Staged, Refusal> {
     let files = files(from)?;
     let get = |n: &str| files.iter().find(|(name, _)| name == n).map(|(_, b)| b);
     let wasm = get("plugin.wasm").ok_or_else(|| Refusal::Unreadable("The plugin package is missing plugin.wasm".into()))?;
     let section = Manifest::section(wasm)?;
     let manifest = Manifest::of_section(&section)?;
-    admits(&manifest)?;
     if manifest.extends("sound-stage") && manifest.stage.is_none() {
         return Err(Refusal::Unreadable("The plugin manifest is missing the sound stage slot".into()));
     }
     let installing = installing(root).map_err(unwritable)?;
+    admits(&manifest)?;
     recovered(root);
     let at = |what: &str| root.join(format!(".{}.{what}", manifest.id));
     let (staging, old, folder) = (at("staged"), at("old"), root.join(&manifest.id));
@@ -139,12 +148,14 @@ impl Staged {
     /// Puts the plugin in the installed version's place with its store, cache and assets. On a failure
     /// before it is in, the installed version is put back; after, what it kept is moved at the next
     /// [`recover`].
-    pub(crate) fn promote(self) -> Result<Manifest, Refusal> {
-        let _lock = crate::store::Store::new(&self.folder).lock().map_err(unwritable)?;
+    fn promote(mut self) -> Result<Swapped, Refusal> {
+        let lock = crate::store::Store::new(&self.folder).lock().map_err(unwritable)?;
         for step in STEPS {
             self.take(step).map_err(unwritable)?;
         }
-        Ok(self.manifest.clone())
+        drop(lock);
+        let installing = self.installing.take().expect("held until promoted");
+        Ok(Swapped { manifest: self.manifest.clone(), _installing: installing })
     }
 
     fn take(&self, step: Step) -> std::io::Result<()> {

@@ -167,6 +167,26 @@ fn a_first_start_that_fails_keeps_the_install() {
     assert_eq!(again.installed().len(), 1, "kept in the index");
 }
 
+/// Two versions of one plugin installed at once, either started first: what nori lists is the version on
+/// disk, as the next start reads it.
+#[test]
+fn two_versions_installed_at_once_list_the_one_installed() {
+    let versions = [fixture(""), fixture("rows-only")];
+    for first in [0, 1] {
+        let dir = nori_testdir::TempDir::new("plugins-two-versions");
+        let plugins = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default()));
+        std::thread::scope(|s| {
+            for k in [first, 1 - first] {
+                let (plugins, from) = (&plugins, &versions[k]);
+                s.spawn(move || plugins.install(from).unwrap());
+            }
+        });
+        let listed = plugins.installed().into_iter().map(|i| i.manifest).collect::<Vec<_>>();
+        let on_disk = Plugins::open(dir.path().to_path_buf(), Arc::new(Session::default())).installed().into_iter().map(|i| i.manifest).collect::<Vec<_>>();
+        assert_eq!(listed, on_disk, "{} started first", ["the plain one", "rows-only"][first]);
+    }
+}
+
 /// A provider that couldn't start (its store unwritable for a moment) is asked its info again: its add
 /// form isn't left empty for the instance's life.
 #[test]

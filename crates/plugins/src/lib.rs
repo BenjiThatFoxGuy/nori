@@ -444,7 +444,10 @@ impl Plugins {
     /// `key` (already checked). An update keeps its place, its being on and its being held; the first
     /// signed version pins its key. A plugin that can't start stays installed: its start only logs.
     pub(crate) fn install_as(&self, from: &Path, repo: Option<String>, key: Option<String>, when_new: WhenNew) -> Result<Arc<Manifest>, Refusal> {
-        let manifest = Arc::new(package::install(from, &self.dir, |m| self.admits(&m.id, key.as_deref()))?);
+        // Held until what is installed is published: another install's admission and publication
+        // come before or after this one's, never between.
+        let swapped = package::install(from, &self.dir, |m| self.admits(&m.id, key.as_deref()))?;
+        let manifest = Arc::new(swapped.manifest.clone());
         let mut list = self.installed.lock().expect("not poisoned");
         let at = list.iter().position(|i| i.manifest.id == manifest.id);
         let had = at.map(|p| Standing { on: list[p].enabled, held: list[p].held, place: p as u32 });
@@ -461,6 +464,7 @@ impl Plugins {
         self.keep(&list);
         let on = list.iter().any(|i| i.manifest.id == manifest.id && i.enabled);
         drop(list);
+        drop(swapped);
         self.forget_made();
         held(&self.workers).remove(&manifest.id);
         self.lan.forget(&manifest.id);

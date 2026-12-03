@@ -60,10 +60,12 @@ work, in this order:
 
 1. It reads the package's files and the manifest from the wasm's `nori:plugin` section.
 2. It checks the manifest's API version, id, override keys (`nori_settings::overrides::overridable`),
-   assets and stage slot. `Plugins::admits` checks the pinned key.
-3. It holds the plugins folder's install lock (`.install.lock`, which every nori sharing the folder
-   takes, the terminal and the desktop alike) until the plugin is in place, and writes the files to
-   `.<id>.staged/` beside the installed version, with `manifest.bin`.
+   assets and stage slot.
+3. It takes the plugins folder's install lock (`.install.lock`, which every nori sharing the folder
+   takes, the terminal and the desktop alike), then `Plugins::admits` checks the pinned key, and it
+   writes the files to `.<id>.staged/` beside the installed version, with `manifest.bin`. The lock is
+   held until `install_as` has listed the new version with its repo and key, so two installs of one
+   plugin each admit, swap and list in turn.
 4. It compiles the component there (`runtime::component`). A component that imports a call of an
    interface not in `runtime::LINKED` is refused as `Refusal::Needs`.
 5. Under the plugin's store lock, it sets the installed folder aside as `.<id>.old/`, puts the new one
